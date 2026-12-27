@@ -80,6 +80,165 @@ def fetch_update():
         if after_close and os.path.exists(_lp):
             os.remove(_lp)
 
+MIN_CONDS = ['①低位', '②缩量跌得多', '③跌幅收敛', '④K迹象', '⑤日MACD', '⑥放量跌得少', '⑦周K回升', '⑧60分K', '⑨30分K']
+
+def _minute_k_cached(code, kind, upto, cache_dir, timeout=8, last_n=1):
+    """分钟KDJ K值: upto='YYYYMMDD' 取该日(含)之前最后一根bar. 带缓存, 失败返回None.
+    last_n>1 时返回最近n根K值列表(用于判断回升), 否则返回最新K值float"""
+    import json as _json, urllib.request as _u
+    os.makedirs(cache_dir, exist_ok=True)
+    fn = os.path.join(cache_dir, '%s_%s.json' % (kind, code))
+    meta = None
+    if os.path.exists(fn):
+        try: meta = _json.load(open(fn))
+        except Exception: meta = None
+    now = datetime.datetime.now()
+    today = now.strftime('%Y%m%d')
+    need_fetch = meta is None
+    if meta:
+        ft = str(meta.get('t', ''))
+        if ft[:8] < upto: need_fetch = True
+        elif ft[:8] == upto and today > upto and now.hour >= 15 and ft[8:12] < '1500':
+            need_fetch = True   # 缓存是盘中抓的, 收盘后补抓完整
+    if need_fetch:
+        for host in ('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=',
+                     'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param='):
+            try:
+                with _u.urlopen('%s%s,%s,,,480,' % (host, code, kind), timeout=timeout) as r:
+                    d = _json.loads(r.read().decode())
+                arr = d['data'][code].get(kind) or []
+                rows = [[b[0], float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5])]
+                        for b in arr if isinstance(b, list) and len(b) >= 6 and b[0][:8] <= today]
+                if rows:
+                    meta = {'t': now.strftime('%Y%m%d%H%M'), 'bars': rows[-480:]}
+                    try: _json.dump(meta, open(fn, 'w'))
+                    except Exception: pass
+                    break
+            except Exception:
+                continue
+    bars = (meta or {}).get('bars') or []
+    rows = [b for b in bars if b[0][:8] <= upto]
+    if len(rows) < 10: return None
+    c = pd.Series([b[2] for b in rows]); h = pd.Series([b[3] for b in rows]); l = pd.Series([b[4] for b in rows])
+    ln = l.rolling(9, min_periods=1).min(); hn = h.rolling(9, min_periods=1).max()
+    rsv = ((c - ln) / (hn - ln).replace(0, np.nan) * 100).fillna(50)
+    ks = rsv.ewm(alpha=1/3, adjust=False).mean()
+    if last_n > 1:
+        vals = ks.iloc[-last_n:].tolist()
+        return vals if len(vals) == last_n else None
+    return float(ks.iloc[-1])
+
+def _precond_col(pool, df, cache_dir, minute_win=10):
+    """涨前条件分: 9条体系逐票在D0当日评估(口径=70只已涨票复盘: ①④⑦⑧为标配硬条件).
+    返回 'X/9' 字符串; ◆=标配①④⑦⑧全中; *=分钟数据缺失按7条计; ⛔跌停=D0封死跌停或近3日跌停>=2次不计分;
+    扣分规则: ④无回升迹象扣1; ⑨30分K>20且不在回升状态扣1(30分K>20但最近一根bar K值上行=回升中, 正常给分不扣), 下限0; ②③两条遇窗口内有跌停日不给分(锁板缩量≠阴跌缩量, 等幅-10%≠跌幅相差不大)"""
+    g = df.groupby('code', sort=False)
+    low9 = g['low'].transform(lambda s: s.rolling(9, min_periods=1).min())
+    high9 = g['high'].transform(lambda s: s.rolling(9, min_periods=1).max())
+    rsv = ((df['close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
+    dif = g['close'].transform(lambda s: s.ewm(span=12, adjust=False).mean()) - \
+          g['close'].transform(lambda s: s.ewm(span=26, adjust=False).mean())
+    dea = dif.groupby(df['code'], sort=False).transform(lambda s: s.ewm(span=9, adjust=False).mean())
+    hist = dif - dea
+    hi10 = g['high'].transform(lambda s: s.rolling(10, min_periods=1).max())
+    A = {c: df[c].values for c in ('chg', 'vrat', 'cpos', 'K', 'pos60')}
+    rsv_v, dif_v, dea_v, hist_v = rsv.values, dif.values, dea.values, hist.values
+    close_v, hi10_v = df['close'].values, hi10.values
+    low_v = df['low'].values
+    # 封死跌停: 跌幅<=-9.8% 且 收盘=最低(锁板). 20cm板-20%同样命中; 近似口径, 说明书已注明
+    lim_v = (np.asarray(A['chg'] if isinstance(A['chg'], np.ndarray) else df['chg'].values) <= -0.098) & \
+            np.isclose(close_v, low_v, rtol=0, atol=1e-4)
+    dates_v = df['date'].values
+    all_dates = sorted(df['date'].unique())
+    min_cut = all_dates[-minute_win] if len(all_dates) >= minute_win else all_dates[0]
+
+    _wk = {}
+    def wk_of(code):
+        if code in _wk: return _wk[code]
+        sub = df[df['code'] == code]
+        w = sub.set_index(pd.to_datetime(sub['date'])).resample('W-FRI').agg(
+            {'open': 'first', 'close': 'last', 'high': 'max', 'low': 'min'}).dropna(subset=['close'])
+        ln = w['low'].rolling(9, min_periods=1).min(); hn = w['high'].rolling(9, min_periods=1).max()
+        wkK = (((w['close'] - ln) / (hn - ln).replace(0, np.nan) * 100).fillna(50)).ewm(alpha=1/3, adjust=False).mean()
+        difw = w['close'].ewm(span=12, adjust=False).mean() - w['close'].ewm(span=26, adjust=False).mean()
+        _wk[code] = (w, wkK, difw - difw.ewm(span=9, adjust=False).mean())
+        return _wk[code]
+
+    out = []
+    for _, pr in pool.iterrows():
+        i = int(pr['_i'])
+        # ⛔ 跌停排除: D0封死跌停 或 近3日(D0及前2日)内跌停>=2次 → 连续跌停锁板,
+        # 缩量=无人承接而非阴跌蓄势, 不符合"跌透后放量跌得少"体系, 不计分
+        if lim_v[i] or (i >= 2 and lim_v[i - 2:i + 1].sum() >= 2):
+            out.append('⛔跌停')
+            continue
+        ok, tot = 0, 9
+        pen = 0         # 扣分: ④无回升迹象 / ⑨30分K>20 各扣1(缺了这两条分数要压低)
+        std_ok = True   # 标配①④⑦⑧
+        def tick(cond, hard=False):
+            nonlocal ok, std_ok
+            if cond: ok += 1
+            if hard and not cond: std_ok = False
+        # ① 低位
+        tick(bool(A['pos60'][i] <= 0.35), hard=True)
+        # ② 缩量跌得多: D0前4日~D0阴跌日量比中位<0.9 且 自10日高点回落>=8%; 窗口内有跌停日不给分(锁板≠阴跌缩量)
+        dn = [k for k in range(max(0, i - 4), i + 1) if A['chg'][k] < 0]
+        med = np.median([A['vrat'][k] for k in dn]) if dn else np.nan
+        cum = close_v[i] / hi10_v[i] - 1 if hi10_v[i] else 0
+        tick(bool(pd.notna(med) and med < 0.9 and cum <= -0.08 and not lim_v[max(0, i - 4):i + 1].any()))
+        # ③ 跌幅逐日收敛: 涨前连续阴跌(最多4日)|chg|序列不放大(容差0.5pct); 窗口内有跌停日不给分(-10%,-10%不算"相差不大")
+        seq = []
+        j = i
+        while j >= 0 and A['chg'][j] < 0 and len(seq) < 4:
+            seq.append(abs(A['chg'][j])); j -= 1
+        seq = seq[::-1]
+        tick(bool(len(seq) >= 2 and all(seq[k + 1] <= seq[k] + 0.005 for k in range(len(seq) - 1))
+                  and not lim_v[j + 1:i + 1].any()))
+        # ④ K回升迹象: 收阳/RSV回升/K降幅收敛/尾盘拉回 任一; 不满足扣1分
+        sign4 = (A['chg'][i] > 0 or rsv_v[i] > rsv_v[i - 1] or
+                 (i >= 2 and (A['K'][i] - A['K'][i - 1]) > (A['K'][i - 1] - A['K'][i - 2])) or
+                 A['cpos'][i] >= 0.7)
+        tick(bool(sign4), hard=True)
+        if not sign4: pen += 1
+        # ⑤ 日MACD: 3日内金叉 或 柱回升
+        tick(bool((dif_v[i] > dea_v[i] and any(dif_v[k] <= dea_v[k] for k in range(max(0, i - 2), i)))
+                  or hist_v[i] > hist_v[i - 1]))
+        # ⑥ 放量跌得少: D0量比>=1.2 且 跌幅较前日收敛或尾盘拉回
+        tick(bool(A['vrat'][i] >= 1.2 and (A['chg'][i] > A['chg'][i - 1] or A['cpos'][i] >= 0.6)))
+        # ⑦ 周K回升: 当周收阳/周K值回升/周MACD柱回升 任一
+        try:
+            w, wkK, whist = wk_of(pr['code'])
+            jj = w.index.get_indexer([pd.Timestamp(dates_v[i])], method='pad')[0]
+            sign7 = (w['close'].iloc[jj] > w['open'].iloc[jj] or
+                     (jj >= 1 and wkK.iloc[jj] > wkK.iloc[jj - 1]) or
+                     (jj >= 1 and whist.iloc[jj] > whist.iloc[jj - 1]))
+            tick(bool(jj >= 0 and sign7), hard=True)
+        except Exception:
+            std_ok = False
+        # ⑧⑨ 60分/30分K到位(仅近minute_win个D0日, 其余按7条计)
+        has_min = False
+        if dates_v[i] >= min_cut:
+            try:
+                u = dates_v[i].replace('-', '')
+                k60 = _minute_k_cached(pr['code'], 'm60', u, cache_dir)
+                k30 = _minute_k_cached(pr['code'], 'm30', u, cache_dir)
+                if k60 is not None or k30 is not None:
+                    has_min = True
+                    tick(bool(k60 is not None and k60 <= 20), hard=True)
+                    k30s = _minute_k_cached(pr['code'], 'm30', u, cache_dir, last_n=4)
+                    k30 = k30s[-1] if isinstance(k30s, list) else k30s
+                    ok30 = bool(k30 is not None and k30 <= 20)
+                    if not ok30 and isinstance(k30s, list) and len(k30s) >= 2 and k30s[-1] > k30s[-2]:
+                        ok30 = True   # ⑨ 30分K>20 但处于回升状态 → 视为到位, 正常给分不扣
+                    tick(ok30)
+                    if not ok30: pen += 1   # ⑨ 30分K>20 且不在回升 → 扣1分
+            except Exception:
+                pass
+        if not has_min: tot = 7
+        s = '%d/%d%s%s' % (max(0, ok - pen), tot, '◆' if std_ok else '', '' if has_min else '*')
+        out.append(s)
+    return out
+
 def build(days=20):
     df = pd.read_csv(CSV)
     # 叠加盘中实时半根K线(仅本次渲染, 不回写历史CSV)
@@ -97,6 +256,7 @@ def build(days=20):
     g = df.groupby('code', sort=False)
     df['prev_close'] = g['close'].shift(1)
     df['chg'] = df['close']/df['prev_close'] - 1
+    df['prev_low'] = g['low'].shift(1)
     df['lu'] = (df['chg'] >= 0.095).astype(int)
     df['_i'] = np.arange(len(df))
     df['_lu_i'] = np.where(df['lu']==1, df['_i'], np.nan)
@@ -114,10 +274,17 @@ def build(days=20):
     high9 = g['high'].transform(lambda s: s.rolling(9, min_periods=1).max())
     rsv = ((df['close']-low9)/(high9-low9).replace(0, np.nan)*100).fillna(50)
     df['K'] = rsv.groupby(df['code'], sort=False).transform(lambda s: s.ewm(alpha=1/3, adjust=False).mean())
+    df['K_prev'] = df.groupby('code', sort=False)['K'].shift(1)
     # 60日高低区间位置(0=最低,1=最高): 验证高位票有效性用
     low60 = g['low'].transform(lambda s: s.rolling(60, min_periods=20).min())
     high60 = g['high'].transform(lambda s: s.rolling(60, min_periods=20).max())
     df['pos60'] = (df['close']-low60)/(high60-low60).replace(0, np.nan)
+    # 换手率%: D0成交量(手)*100 / 流通股本(股). 流通股本=流通市值/现价(腾讯行情, 2026-12-01抓取)
+    _fs = pd.read_csv(os.path.join(STK, 'universe.csv'))[['code', 'float_shares_yi']].dropna()
+    df['turn'] = df['code'].map(_fs.set_index('code')['float_shares_yi'])
+    df['turn_pct'] = df['volume'] / (df['turn'] * 1e4)   # volume(手)→(股): *100 / (fs_yi*1e8) *100
+    # 流通市值(亿)=流通股本(亿股)*当日收盘价(历史回放用当日价, 无未来函数)
+    df['mcap'] = df['turn'] * df['close']
     # 未来10日大涨(验证列)
     K = 10
     chg_mat = np.column_stack([g['chg'].shift(-k).reindex(df.index).values for k in range(1, K+1)])
@@ -126,7 +293,14 @@ def build(days=20):
     df['big_day'] = np.where(big_mat.any(axis=1), big_mat.argmax(axis=1)+1, np.nan)
 
     last_dates = sorted(df['date'].unique())[-days:]
-    pool = df[(df['chg'] <= -0.04) & (df['lu_ago'].notna()) & (df['lu_ago'] <= 20) & df['date'].isin(last_dates)].copy()
+    # 入池条件(2026-12-27): 00/60开头非ST + 急跌≤-4% + 20日内涨停基因 + D0量比>1 + 换手率3%~10% + 流通市值40~200亿
+    _uni = pd.read_csv(os.path.join(STK, 'universe.csv'))[['code', 'name']]
+    _stset = set(_uni.loc[_uni['name'].astype(str).str.upper().str.contains('ST'), 'code'])
+    pool = df[(df['chg'] <= -0.04) & (df['lu_ago'].notna()) & (df['lu_ago'] <= 20)
+              & (df['vrat'] > 1) & (df['turn_pct'] >= 3) & (df['turn_pct'] <= 10)
+              & (df['mcap'] >= 40) & (df['mcap'] <= 200)
+              & df['code'].str[2:4].isin(['00', '60']) & (~df['code'].isin(_stset))
+              & df['date'].isin(last_dates)].copy()
     # D1~D5 逐日: 按 code+_i 对齐(D0后第k个交易日), 双键防跨代码泄漏
     for k in range(1, 6):
         nk = df.copy()
@@ -210,14 +384,21 @@ def build(days=20):
         [(pool['vrat'] >= 1.2) & (pool['lu_ago'] <= 2),
          (pool['vrat'] < 0.7)],
         ['偏洗盘', '偏出货'], default='中性')
+    # 涨前条件分(9条体系, 口径=70只已涨票复盘: ①④⑦⑧为标配硬条件)
+    print('计算涨前条件分(含分钟K缓存抓取, 首次较慢)...', flush=True)
+    pool['涨前条件分'] = _precond_col(pool, df, os.path.join(STK, 'min_cache'))
     out = pd.DataFrame({
         'D0日期': pool['date'], '代码': pool['code'], '名称': pool['name'],
         '优先分': pool['优先分'],
         'D0收盘': pool['close'].round(2), 'D0最低价': pool['low'].round(2), 'D0跌幅%': (pool['chg']*100).round(1),
+        '今日涨幅%': (pool['chg']*100).round(1), '昨日最低价': pool['prev_low'].round(2), '今日最低价': pool['low'].round(2),
         '涨停距今天数': pool['lu_ago'].astype(int), 'D0量比': pool['vrat'].round(2),
+        'D0换手%': pool['turn_pct'].round(2),
+        'D0市值(亿)': pool['mcap'].round(1),
         'D0性质': pool['D0性质'],
         '明日MA5参考': pool['ma4_d0'].round(2), '明日量比基准(手)': pool['vol_base'].round(0),
         '连跌天数': pool['dn_run'].astype(int), 'D0_K值': pool['K'].round(0),
+        '涨前条件分': pool['涨前条件分'],
         '状态': pool['状态'], '信号': pool['信号'],
         '核对日': pool['核对日'], '核对日期': pool['核对日期'],
         'D1日期': pool['d1_date'],
@@ -233,6 +414,24 @@ def build(days=20):
         'D4涨幅%': (pool['d4_chg']*100).round(1), 'D5涨幅%': (pool['d5_chg']*100).round(1),
         '验证_后续大涨': pool['验证_后续大涨'],
     }).sort_values(['D0日期','信号','优先分'], ascending=[False, True, False])
+    # ---- 多周期 K 值（日K / 60分 / 30分 / 15分 / 5分）：最新 D0 日的票 ----
+    out['日K'] = pool['K'].reindex(out.index).round(1)
+    out['日K_prev'] = pool['K_prev'].reindex(out.index).round(1)
+    _mk_map = [('60分K', 'm60'), ('30分K', 'm30'), ('15分K', 'm15'), ('5分K', 'm5')]
+    for _nm, _ in _mk_map:
+        out[_nm] = np.nan
+        out[_nm + '_prev'] = np.nan
+    _ld = out['D0日期'].max()
+    _cache_dir = os.path.join(STK, 'min_cache')
+    for _i, _r in out[out['D0日期'] == _ld].iterrows():
+        _u = str(_ld).replace('-', '')
+        for _nm, _kind in _mk_map:
+            _vv = _minute_k_cached(_r['代码'], _kind, _u, _cache_dir, last_n=2)
+            if _vv and len(_vv) == 2:
+                out.at[_i, _nm] = round(_vv[1], 1)
+                out.at[_i, _nm + '_prev'] = round(_vv[0], 1)
+            elif _vv:
+                out.at[_i, _nm] = round(_vv[-1], 1)
     out.to_csv(os.path.join(STK, 'watchlist_tracker.csv'), index=False, encoding='utf-8-sig')
     print('候选 %d 条 (D0事件), 覆盖 %s ~ %s' % (len(out), out['D0日期'].min(), out['D0日期'].max()))
     print(out['信号'].value_counts().to_string())
@@ -294,7 +493,7 @@ def _row(r, cols, live=False):
                 tds.append('<td class="d0px" style="%s"><span style="color:%s;background:%s;border-radius:3px;padding:1px 5px;font-weight:700;font-size:11px;">%s</span></td>' % (style, c, bgc, txt))
             else:
                 tds.append('<td class="d0px" style="%s"><span style="color:#7f8c8d;font-size:11px;">中性</span></td>' % style)
-        elif col == 'D0最低价':
+        elif col in ('D0最低价', '今日最低价'):
             tds.append('<td style="%s"><b style="color:#c0392b;">%s</b></td>' % (style, v))
         elif col == '今日收盘(现)':
             tds.append('<td class="lv-close" style="%s">%s</td>' % (style, v if pd.notna(v) else '·'))
@@ -307,9 +506,20 @@ def _row(r, cols, live=False):
                 tds.append('<td class="lv-vs" style="%s"><b style="color:#1e8449;">+%s%%</b></td>' % (style, v))
         elif col in ('①站回D0低', '②阳线', '③站回MA5', '④量比≥1'):
             tds.append('<td style="%s">%s</td>' % (style, _chk(v)))
+        elif col == '涨前条件分':
+            s = str(v) if pd.notna(v) else ''
+            _n = s.split('/')[0] if '/' in s else '0'
+            if '⛔' in s:
+                tds.append('<td class="pc" style="%s"><b style="color:#c0392b;">%s</b></td>' % (style, s))
+            elif '◆' in s:
+                tds.append('<td class="pc" style="%s"><b style="color:#1e8449;">%s</b></td>' % (style, s))
+            elif _n.isdigit() and int(_n) >= 6:
+                tds.append('<td class="pc" style="%s"><b style="color:#b8860b;">%s</b></td>' % (style, s))
+            else:
+                tds.append('<td class="pc" style="%s"><span style="color:#95a5a6;">%s</span></td>' % (style, s or '·'))
         elif col == '核对日':
             tds.append('<td style="%s"><b style="color:#1a5276;">%s</b></td>' % (style, v if v else '–'))
-        elif col == 'D0跌幅%':
+        elif col in ('D0跌幅%', '今日涨幅%'):
             tds.append(_chg_cell(v, bold=True))
         elif col in ('核对日涨幅%', 'D2涨幅%', 'D3涨幅%', 'D4涨幅%', 'D5涨幅%'):
             tds.append(_chg_cell(v))
@@ -354,483 +564,768 @@ def _table(cols, rows_df, bg='#fff', live=False):
     return '<div class="tw"><table style="background:%s;"><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>' % (bg, thead, trs)
 
 def to_html(out):
-    D0_COLS = ['D0日期','代码','名称','优先分','D0收盘','D0最低价','D0跌幅%','涨停距今天数','D0量比','D0性质','D0_K值','明日MA5参考','明日量比基准(手)','信号']
-    D1_COLS = ['D0日期','代码','名称','信号','核对日','D0最低价','今日收盘(现)','vs预警线','①站回D0低','②阳线','③站回MA5','④量比≥1','核对量比','核对日涨幅%','核对日收盘位置','K位置60日']
-    D2_COLS = ['D0日期','代码','名称','信号','核对日','核对日涨幅%','核对日收盘位置','D2涨幅%','D3涨幅%','D4涨幅%','D5涨幅%','确认后逐日','验证_后续大涨']
-
-    last = out['D0日期'].max()
     import time as _t
-    _today = _t.strftime('%Y-%m-%d')
-    _live_note = ' · <b style="color:#0e6251;">含今日盘中实时</b>' if (last == _today and _t.localtime().tm_hour < 15) else ''
-    # ① 明日盯盘
-    watch = out[(out['D0日期']==last) & (out['信号']=='待确认(D1未到)')].sort_values('优先分', ascending=False)
-    watch_top = watch.head(30)
-    n4 = int((watch['优先分']>=4).sum()); n3 = int((watch['优先分']==3).sum())
-    # ② 今日信号: 最近两个核对日(D1或滚动D2~D5)的确认结果
-    _cd_series = out.loc[out['信号'].isin(CONFIRMED), '核对日期'].replace('', np.nan)
-    chk_dates = sorted(_cd_series.dropna().unique())
-    sig_recent = out[out['信号'].isin(CONFIRMED) & out['核对日期'].isin(chk_dates[-2:])]
-    # ③ 复盘: 最近10个D0日的确认信号
-    recent_d0 = sorted(out['D0日期'].unique())[-10:]
-    review = out[(out['D0日期'].isin(recent_d0)) & out['信号'].isin(CONFIRMED)].sort_values(['D0日期','信号'], ascending=[False, True])
-    # 顶部汇总卡
-    conf2 = out[(out['状态']=='D1已走完') & out['信号'].isin(['顶格(89%档)','强确认(86%档)'])]
-    hit2 = conf2['验证_后续大涨'].str.contains('≥6%').mean() * 100 if len(conf2) else 0
-    confA = out[out['信号'].isin(CONFIRMED)]
-    hitA = confA['验证_后续大涨'].str.contains('≥6%').mean() * 100 if len(confA) else 0
+    last = out['D0日期'].max()
+    wk = _wk(last)
+    rows = out[out['D0日期'] == last].copy()
 
-    def card(num, label, sub, color):
-        return ('<div class="card" style="border-top:3px solid %s;">'
-                '<div class="cnum" style="color:%s;">%s</div><div class="clabel">%s</div>'
-                '<div class="csub">%s</div></div>') % (color, color, num, label, sub)
+    def chg_td(v):
+        if pd.isna(v):
+            return '<td>·</td>'
+        c = '#c0392b' if v > 0 else ('#1e8449' if v < 0 else '#7f8c8d')
+        return '<td style="color:%s;font-weight:700;">%+.1f</td>' % (c, v)
 
-    cards = ''.join([
-        card('%d' % len(watch), '明日盯盘(急跌入池)', '4★ %d 只 · 3★ %d 只' % (n4, n3), '#1a5276'),
-        card('%d' % len(sig_recent), '近两个确认日信号', '顶格%d/强确认%d/确认%d/排雷%d' % (
-            (sig_recent['信号']=='顶格(89%档)').sum(), (sig_recent['信号']=='强确认(86%档)').sum(),
-            (sig_recent['信号']=='确认(74%档)').sum(), (sig_recent['信号']=='排雷回避(43%)').sum()), '#d35400'),
-        card('%.0f%%' % hit2, '顶格+强确认 兑现率', '表内验证 n=%d' % len(conf2), '#c0392b'),
-        card('%.0f%%' % hitA, '全部确认信号 兑现率', '表内验证 n=%d' % len(confA), '#b8860b'),
-    ])
+    def kcell(v, prev):
+        if pd.isna(v):
+            return '<td>·</td>'
+        v = float(v)
+        low = v <= 20
+        c = '#1e8449' if low else ('#c0392b' if v >= 80 else '#2c3e50')
+        ar = ''
+        if pd.notna(prev):
+            pv = float(prev)
+            ar = '↑' if v > pv + 0.05 else ('↓' if v < pv - 0.05 else '→')
+        return '<td style="color:%s;%s">%.1f%s</td>' % (c, ('font-weight:700;' if low else ''), v, ar)
 
-    html = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>急跌候选池·决策看板</title>
+    trs = []
+    for _, r in rows.sort_values('今日涨幅%', ascending=True).iterrows():
+        ks = ''.join([
+            kcell(r.get('日K'), r.get('日K_prev')),
+            kcell(r.get('60分K'), r.get('60分K_prev')),
+            kcell(r.get('30分K'), r.get('30分K_prev')),
+            kcell(r.get('15分K'), r.get('15分K_prev')),
+            kcell(r.get('5分K'), r.get('5分K_prev')),
+        ])
+        trs.append(
+            '<tr><td>%s</td><td>%s</td>%s%s<td>%.2f</td><td>%.2f</td><td>%.1f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td></tr>' % (
+                r['代码'], r['名称'], ks, chg_td(r['今日涨幅%']), r['D0量比'], r['D0换手%'],
+                r['D0市值(亿)'], r['昨日最低价'], r['今日最低价'], r['D0收盘']))
+
+    html = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>急跌候选池看板</title>
 <style>
 body{font-family:-apple-system,'PingFang SC',sans-serif;margin:16px 20px;color:#2c3e50;font-size:13px;background:#f4f6f7;}
-h2{margin:6px 0 10px;} h3{margin:24px 0 8px;scroll-margin-top:calc(var(--hd,76px) + 8px);}
-.headbar{position:sticky;top:0;z-index:98;margin:8px 0 6px;}
-.nav{background:#2c3e50;border-radius:8px;padding:7px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;box-shadow:0 1px 4px rgba(0,0,0,.15);margin-top:6px;}
-.nav b{color:#fff;font-size:13px;}
-.zbtn{border:1px solid #5d6d7e;background:#34495e;border-radius:14px;padding:4px 14px;cursor:pointer;font-size:13px;color:#fff;}
-.zbtn.on{background:#fff;color:#2c3e50;font-weight:600;border-color:#fff;}
-.zbtn.hot{border-color:#e67e22;}
-.zbtn.hot.on{background:#e67e22;color:#fff;border-color:#e67e22;}
-.zwrap{display:inline-flex;align-items:center;gap:2px;position:relative;}
-.zfbtn{border:1px solid #5d6d7e;background:#34495e;border-radius:12px;padding:4px 8px;cursor:pointer;font-size:11px;color:#d6dbdf;}
-.zfbtn.act{background:#e67e22;border-color:#e67e22;color:#fff;}
-.zmenu{display:none;position:absolute;top:calc(100% + 4px);left:0;background:#fff;border:1px solid #aab7b8;border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.18);padding:6px;z-index:99;white-space:nowrap;}
-.zmenu.open{display:flex;flex-direction:column;gap:4px;}
-.zmenu button{border:none;background:#f4f6f7;border-radius:10px;padding:4px 14px;font-size:12px;text-align:left;cursor:pointer;color:#2c3e50;}
-.zmenu button:hover{background:#d6eaf8;}
-.zmenu button.on{background:#2c3e50;color:#fff;}
-th.fth .cfbtn{border:none;background:rgba(255,255,255,.18);color:#fff;border-radius:3px;padding:0 5px;margin-left:4px;font-size:10px;cursor:pointer;font-weight:400;}
-th.fth .cfbtn:hover{background:rgba(255,255,255,.35);}
-th.fth .cfbtn.act{background:#e67e22;color:#fff;}
-.cmenu{position:fixed;z-index:120;background:#fff;border:1px solid #aab7b8;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.2);padding:6px;display:flex;flex-direction:column;gap:3px;max-height:55vh;overflow:auto;min-width:140px;}
-.cmenu button{border:none;background:#f4f6f7;border-radius:8px;padding:4px 14px;font-size:12px;text-align:left;cursor:pointer;color:#2c3e50;white-space:nowrap;}
-.cmenu button:hover{background:#d6eaf8;}
-.cmenu input{border:1px solid #aab7b8;border-radius:5px;padding:3px 6px;font-size:12px;width:62px;}
-.cmenu .crange{display:flex;align-items:center;gap:4px;padding:2px 4px;color:#2c3e50;font-size:12px;}
-.cmenu .crange .csub{width:120px;flex:1;}
-.cmenu .cbtns{display:flex;gap:4px;}
-.cmenu .cbtns button{flex:1;text-align:center;}
-.cmenu .clist{display:flex;flex-direction:column;gap:3px;}
-.cmenu .copt.on{background:#d6eaf8;font-weight:600;}
-.cmenu .cok{background:#2c3e50;color:#fff;}
-.nav .tip{color:#aab7b8;font-size:12px;margin-left:auto;}
-.zone{margin-bottom:8px;}
-.cards{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0 4px;}
-.card{background:#fff;border-radius:8px;padding:10px 18px;box-shadow:0 1px 4px rgba(0,0,0,.08);min-width:170px;}
-.cnum{font-size:26px;font-weight:800;line-height:1.2;}
-.clabel{font-weight:600;margin-top:2px;}
-.csub{color:#7f8c8d;font-size:12px;margin-top:2px;}
-table{border-collapse:collapse;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:6px;}
-td,th{border:1px solid #d5dbdb;text-align:center;}
-th{padding:5px 8px;background:#2c3e50;color:#fff;white-space:nowrap;position:sticky;top:var(--hd,76px);}
-tbody tr:hover{background:#ebf5fb !important;}
-.note{background:#fef9e7;border:1px solid #f7dc6f;padding:10px 14px;border-radius:6px;margin:8px 0;line-height:1.8;max-width:1000px;}
-.sec{color:#fff;padding:4px 10px;border-radius:4px;display:inline-block;}
-details{margin:4px 0 14px;} summary{cursor:pointer;color:#2e86c1;font-size:13px;}
-.chip{display:inline-block;border-radius:4px;padding:1px 5px;margin:0 2px;font-size:11px;font-weight:600;}
-.chip.big{background:#c0392b;color:#fff;} .chip.up{background:#fadbd8;color:#922b21;}
-.chip.dn{background:#d5f5e3;color:#186a3b;} .chip.flat{background:#eaeded;color:#566573;}
-.chip.na{background:#f4f6f7;color:#bdc3c7;font-weight:400;}
-.fbar{display:flex;gap:8px;align-items:center;margin:6px 0 12px;flex-wrap:wrap;}
-button{border:1px solid #aab7b8;background:#fff;border-radius:15px;padding:4px 14px;cursor:pointer;font-size:13px;color:#2c3e50;}
-button.on{background:#2c3e50;color:#fff;border-color:#2c3e50;}
-input#q{border:1px solid #aab7b8;border-radius:15px;padding:5px 14px;font-size:13px;width:200px;outline:none;}
-.livebar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#0e6251;color:#fff;border-radius:8px;padding:6px 14px;font-size:13px;box-shadow:0 1px 5px rgba(0,0,0,.2);}
-.livebar b{color:#fff;}
-.livebar .dot{width:9px;height:9px;border-radius:50%;background:#2ecc71;display:inline-block;animation:pl 1.6s infinite;}
-.livebar .dot.off{background:#f39c12;animation:none;}
-@keyframes pl{0%{opacity:1}50%{opacity:.25}100%{opacity:1}}
-.livebar button{border:1px solid #7fb3a8;background:#148f77;color:#fff;border-radius:12px;padding:2px 12px;font-size:12px;cursor:pointer;}
-.livebar .lvnote{color:#a2d9ce;font-size:12px;margin-left:auto;}
-.brk{background:#fdedec;color:#c0392b;font-size:11px;border-radius:3px;padding:0 4px;font-weight:700;}
-.nowtag{display:inline-block;font-size:10px;color:#0e6251;background:#d1f2eb;border-radius:3px;padding:0 3px;font-weight:700;margin-left:2px;}
-tr.brkrow{background:#fff2f0 !important;}
-.tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;}
-@media (min-width:821px){.tw{overflow-x:visible;}}
-@media (max-width:820px){
-  body{padding:8px 8px 40px;}
-  h2{font-size:16px;line-height:1.4;}
-  h2 small{display:block;font-size:11px;margin-top:2px;}
-  h3{font-size:13px;margin:14px 0 6px;}
-  .sec{padding:3px 7px;font-size:12px;}
-  .headbar{margin:4px 0 2px;}
-  .livebar{font-size:12px;gap:6px;padding:6px 10px;}
-  .livebar .lvnote{display:none;}
-  .nav{font-size:12px;gap:6px;padding:6px 8px;}
-  .nav .tip{display:none;}
-  .zbtn{padding:4px 10px;font-size:12px;}
-  .zfbtn{padding:3px 6px;font-size:11px;}
-  .zmenu{max-height:55vh;overflow:auto;}
-  .cards{gap:6px;}
-  .card{min-width:0;flex:1 1 45%;padding:7px 10px;}
-  .cnum{font-size:20px;} .clabel{font-size:12px;} .csub{font-size:10px;}
-  .note{font-size:12px;line-height:1.65;padding:8px 10px;}
-  .fbar{gap:5px;}
-  .fbtn,button{font-size:12px;padding:3px 10px;}
-  input#q{width:130px;font-size:12px;}
-  table{margin-bottom:8px;}
-  th,td{font-size:11px;padding:3px 5px;}
-  th{position:static;}
-  .chip{font-size:10px;padding:1px 4px;margin:0 1px;}
-  .lq,.lv-close,.lv-vs{font-size:11px;}
-}
+h1{font-size:18px;margin:4px 0 10px;font-weight:600;}
+.mktbar{background:#fff;border-radius:8px;padding:10px 12px;margin:6px 0 12px;box-shadow:0 1px 4px rgba(0,0,0,.08);font-size:12px;}
+.mkrow{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.mkrow+.mkrow{margin-top:6px;padding-top:6px;border-top:1px dashed #e5e8e8;}
+.mktag{font-weight:700;color:#1a5276;background:#eaf2f8;border-radius:4px;padding:1px 6px;white-space:nowrap;}
+.mkk{white-space:nowrap;background:#f4f6f7;border-radius:4px;padding:2px 8px;}
+.cond{color:#7f8c8d;font-size:12px;margin:0 0 8px;}
+.wrap{overflow-x:auto;background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);}
+table{border-collapse:collapse;width:100%;font-size:13px;}
+th{background:#2c3e50;color:#fff;padding:6px 8px;text-align:left;white-space:nowrap;font-weight:500;}
+td{padding:5px 8px;border-bottom:1px solid #eef1f2;white-space:nowrap;}
+tbody tr:hover{background:#f8fbfd;}
+.fbar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px;}
+.fbtn{border:1px solid #cfd8dc;background:#fff;border-radius:16px;padding:5px 12px;font-size:12px;cursor:pointer;color:#34495e;white-space:nowrap;}
+.fbtn.on{background:#1a5276;border-color:#1a5276;color:#fff;font-weight:600;}
+@keyframes hotblink{0%,100%{background:#fff8e1;}50%{background:#ffe082;}}
+tr.hotrow{animation:hotblink 1s infinite;}
+tr.hotrow td{border-bottom-color:#ffe082;}
 </style></head><body>
-<h2>急跌候选池 · 决策看板 <small style="color:#7f8c8d;font-size:13px;">数据截止 __LAST__（__WK__）__LIVENOTE__</small></h2>
-<div class="cards">__CARDS__</div>
-<div class="headbar" id="headbar">
-<div class="livebar" id="livebar">
-<span class="dot" id="lvdot"></span>
-<b>实时行情</b>
-<span id="lvmsg">启动中…</span>
-<span style="color:#a2d9ce;">|</span>
-<span>①区破预警线 <b id="lvbrk1" style="color:#ff7675;">–</b> 只</span>
-<span style="color:#a2d9ce;">|</span>
-<span>②区破线 <b id="lvbrk2" style="color:#ff7675;">–</b> 只</span>
-<button id="lvbtn" onclick="lvToggle()">暂停</button>
-<span class="lvnote">价格/涨跌幅/当日最低 = 腾讯实时 · 每20秒(休市120秒)</span>
+<h1>急跌候选池 · 数据截止 __LAST__（__WK__）</h1>
+<div class="mktbar" id="mktbar">
+<div class="mkrow">
+<span class="mktag">大盘实时</span>
+<span id="mktIdx">上证 --</span>
+<span id="mktFlow">主力净流入 --</span>
+<svg id="mktSpark" viewBox="0 0 160 30" width="160" height="30" aria-hidden="true"></svg>
+<span id="mktStamp" style="margin-left:auto;color:#95a5a6;font-size:11px;">--</span>
 </div>
-<div class="nav">
-<b>导航:</b>
-<button class="zbtn on" onclick="zone('all',this)">全部</button>
-<span class="zwrap"><button class="zbtn" onclick="zone('1',this)">① 明日盯盘</button><button class="zfbtn" onclick="zfToggle(1,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="1"><button class="on" onclick="zfSet(1,'all',this)">全部</button><button onclick="zfSet(1,'star',this)">3★以上</button><button onclick="zfSet(1,'px',this)">偏洗盘</button><button onclick="zfSet(1,'偏出货',this)">偏出货</button><button onclick="zfSet(1,'中性',this)">中性</button><button onclick="zfSet(1,'待确认',this)">待确认</button></span></span>
-<span class="zwrap"><button class="zbtn hot" onclick="zone('2',this)">② 今日信号 ★重点</button><button class="zfbtn" onclick="zfToggle(2,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="2"><button class="on" onclick="zfSet(2,'all',this)">全部</button><button onclick="zfSet(2,'顶格',this)">顶格(89%)</button><button onclick="zfSet(2,'强确认',this)">强确认(86%)</button><button onclick="zfSet(2,'确认',this)">确认(74%)</button><button onclick="zfSet(2,'排雷',this)">排雷(43%)</button><button onclick="zfSet(2,'部分确认',this)">部分确认</button><button onclick="zfSet(2,'px',this)">偏洗盘</button></span></span>
-<span class="zwrap"><button class="zbtn" onclick="zone('3',this)">③ 复盘走势</button><button class="zfbtn" onclick="zfToggle(3,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="3"><button class="on" onclick="zfSet(3,'all',this)">全部</button><button onclick="zfSet(3,'顶格',this)">顶格(89%)</button><button onclick="zfSet(3,'强确认',this)">强确认(86%)</button><button onclick="zfSet(3,'确认',this)">确认(74%)</button><button onclick="zfSet(3,'排雷',this)">排雷(43%)</button><button onclick="zfSet(3,'部分确认',this)">部分确认</button></span></span>
-<button class="zbtn" onclick="zone('4',this)">④ 说明书·胜率速查</button>
-<span class="tip">点一下只看该区 · 每项旁「▾」筛本区</span>
+<div class="mkrow">
+<span class="mkk" id="mkK240">日K --</span>
+<span class="mkk" id="mkK60">60分 --</span>
+<span class="mkk" id="mkK30">30分 --</span>
+<span class="mkk" id="mkK15">15分 --</span>
+<span class="mkk" id="mkK5">5分 --</span>
 </div>
 </div>
-<div class="fbar">
-<b style="color:#7f8c8d;">筛选:</b>
-<button class="fbtn on" onclick="filt('all',this)">全部</button>
-<button class="fbtn" onclick="filt('star',this)">3★以上</button>
-<button class="fbtn" onclick="filt('顶格(89%档)',this)">顶格</button>
-<button class="fbtn" onclick="filt('强确认(86%档)',this)">强确认</button>
-<button class="fbtn" onclick="filt('确认(74%档)',this)">确认</button>
-<button class="fbtn" onclick="filt('排雷',this)">排雷</button>
-<button class="fbtn" onclick="filt('px',this)">偏洗盘</button>
-<input id="q" placeholder="搜代码 / 名称…" oninput="apply()">
-<span id="cnt" style="color:#7f8c8d;"></span>
-</div>
-
-<section class="zone" data-z="1">
-<h3 id="sec1"><span class="sec" style="background:#1a5276;">① 明日盯盘 __LAST__ 急跌入池 __NWATCH__ 只 → 重点前 __NTOP__</span></h3>
-<div class="note" style="margin:0 0 8px;">
-<b>明日(D1)四项核对基准，盘中 14:30 逐项比对：</b>① <b>预警线=D0最低价</b>（收盘须在其上方，盘中碰破等拉回）② <b>收阳</b>（收盘&gt;开盘，只能盘中看）③ <b>收盘 &gt; 「明日MA5参考」</b>（该值=近4日收盘均价，明日收盘价站上它即站回MA5）④ <b>成交量 ≥ 「明日量比基准(手)」</b>（该值=近5日均量，达到即量比≥1）。四项全中=确认，再看「核对日收盘位置」和「D0跌幅%」定档位。<br>
-<b>滚动核对：</b>没确认的票不用只盯一天——看板每天自动拿<b>最新交易日</b>重新核对四项（②区「核对日」列显示核到第几天，如 D3·11-13），四项哪天全中、哪天就是确认日；最多盯到 D5。涨停基因窗口为 <b>20 个交易日</b>（入池门槛），回测验证确认质量对新鲜度不敏感，无 10 日失效一说。<br>
-<b>「D0性质」怎么用：</b><span class="chip up">● 偏洗盘</span>放量+涨停新鲜，次日确认率15.5%，<b>重点盯</b>；<span class="chip dn">▼ 偏出货</span>缩量无承接，确认率仅3.0%，<b>直接跳过</b>；中性正常走流程。「筛选→偏洗盘」可一键只看重点。详见④说明书。</div>
-__WATCH__
-<details><summary>其余 __NREST__ 只（按优先分已排好，展开查看）</summary>__WATCH_REST__</details>
-</section>
-
-<section class="zone" data-z="2">
-<h3 id="sec2"><span class="sec" style="background:#b8860b;">② 今日信号：最近两个核对日的确认结果（__NSIG__ 只）—— 四项逐项打勾在这看</span></h3>
-__SIG__
-</section>
-
-<section class="zone" data-z="3">
-<h3 id="sec3"><span class="sec" style="background:#7f8c8d;">③ 复盘：确认后逐日走势（最近10个急跌日）—— D2~D5信息在这看</span></h3>
-__REVIEW__
-</section>
-
-<section class="zone" data-z="4">
-<h3 id="sec4"><span class="sec" style="background:#5d6d7e;">④ 说明书 · 胜率速查 —— 怎么用、每档什么胜率，都在这</span></h3>
-<div class="note">
-<b>▎每天怎么用（3步，共约5分钟）</b><br>
-<b>收盘后</b>：跑 <code>python daily_tracker.py --update</code> 刷新看板（<b>盘中跑也安全</b>：实时半根K线只用于显示，不会污染历史数据，收盘后正式数据照常入库）→ 看导航<b>①区</b>今天急跌入池了哪些新票（登记即可，不用操作）。<br>
-<b>第二天盘中</b>：中午、14:30 各再跑一次 --update → 看<b>②区</b>「vs预警线」列盯收盘价（红底=现价跌破D0最低线，尾盘收不回来①项就不成立）。<br>
-<b>第二天14:30后</b>：核对四项定夺——①收盘站回D0最低价上方（上午碰破不要紧，尾盘还在线下=放弃）②收阳 ③站回MA5 ④量比≥1 → 通过则在 <b>13:00-14:55 买入，次日10:30前卖出</b>。<br>
-<b>▎信号档位胜率速查（10日内大涨≥6%）</b><br>
-<table style="margin:6px 0;">
-<thead><tr><th>档位</th><th>定义</th><th>胜率</th><th>动作</th></tr></thead>
-<tbody>
-<tr><td>顶格(89%档)</td><td>四项全中 + 收上沿&gt;0.75 + 深急跌≤-6%</td><td style="color:#c0392b;font-weight:700;">89.5%</td><td>重点买入</td></tr>
-<tr><td>强确认(86%档)</td><td>四项全中 + 收上沿&gt;0.75</td><td style="color:#d35400;font-weight:700;">86.0%</td><td>买入</td></tr>
-<tr><td>确认(74%档)</td><td>四项全中</td><td style="color:#b8860b;font-weight:700;">74.1%</td><td>轻仓或观望</td></tr>
-<tr><td>排雷(43%)</td><td>确认但D1涨幅&lt;2%（温和反抽）</td><td style="color:#7f8c8d;">43.0%</td><td>回避</td></tr>
-<tr><td>部分确认</td><td>四项没凑齐</td><td>—</td><td>留池观察，看板自动滚动核对，哪天凑齐算哪天（最多D5）</td></tr>
-</tbody></table>
-<b>▎涨停基因窗口（20日）与新鲜度</b>：入池门槛 = <b>20 个交易日内有过涨停</b>。回测验证（n=9478 确认事件）：距涨停 1~2 天 / 3~5 / 6~10 / 11~15 / 16~20 天确认的票，后续 10 日大涨率 45.6% / 44.9% / 47.0% / 47.3% / 44.1%——<b>基本无衰减，不存在"超过10天失效"</b>；新鲜度（≤5天）只影响①区「优先分」的排序（先盯谁），不影响确认档位本身。另一个口径勿混淆：大涨日<b>前置画像</b>中"10日内涨停加成"（48.6% vs 无涨停23.5%）说的是预测任意一天的普涨，与本体系"急跌→确认"的胜率是两回事。<br>
-<b>▎「核对日」与四项逐项打勾（②区）</b><br>
-每只票四个信号 <span style="color:#1e8449;font-weight:700;">●</span>到位 / <span style="color:#c0392b;font-weight:700;">✗</span>未到位 / <span style="color:#bdc3c7;">–</span>还没轮到，逐项标在②区表格里。「核对日」列显示当前核到第几天：D1 没凑齐的票会<b>自动滚动到最新交易日继续核</b>（近一年回测：27% 的票要等 D2~D5 才确认，且晚确认质量不打折——D1 43.6% / D2 47.3% / D5 48.7%）。四项全中的当天就是<b>确认日</b>，当天 13:00-14:55 买入、次日卖；超过 5 天还没凑齐（核到 D5 仍缺项），放弃。<br>
-<b>▎「D0最低价」vs「今日收盘(现)」（②区两列并排）</b>：左列 = <b>D0预警线锚</b>（固定不变，整个 D1~D5 窗口都比它），右列 = <b>核对日收盘价</b>（盘中=实时最新价，即"若现在收盘"的收盘价，每20秒刷新，带 <span class="nowtag">今</span> 标 = 正在用当日实时数据；收盘后=正式收盘价）；<b>右列低于左列 = 收盘价破线</b>（红底「破线」）——①项口径就是收盘&gt;D0最低价，这列直接实时盯①项成不成立，盘中碰线不破收盘不算失败——两列放一起就是为了不用来回翻①区找锚价。
-<b>▎「D0性质」—— 今天这根急跌是洗盘还是出货？（全历史 n=26608 回测）</b><br>
-<span class="chip up">● 偏洗盘</span> = <b>放量急跌(量比≥1.2) + 涨停1~2天内</b>：下跌有承接、分歧换手充分，次日反抽概率最高，<b>确认率 15.5%</b>（基线7.3%的2倍+），优先盯。<br>
-<span class="chip dn">▼ 偏出货</span> = <b>缩量阴跌(量比&lt;0.7)</b>：没有资金接、阴跌磨人，次日确认率仅 <b>3.0%</b>；其中缩量+涨停1~2天的最坑，确认后次日卖出均值 <b>-2.29%</b>（全表最差），直接跳过、别浪费精力。<br>
-<span class="chip flat">中性</span> = 其余组合，按四项确认正常流程走。<br>
-<font color="#7f8c8d">⚠️ 反直觉提醒：教科书说"缩量回调是洗盘"，在这套体系里<b>恰恰相反</b>——缩量急跌+涨停1~2天内的票，次日卖出均值 <b>-2.29%</b> 是全表最差（缩量=没人接盘，不是筹码稳定）；真正的好信号是<b>放量+涨停新鲜</b>。注意：偏洗盘≠能买，D0当天仍然禁止买入（负期望），它只决定"明天值不值得重点盯"。</font><br>
-<b>▎「K位置60日」（②区）</b>：D0收盘处在最近60日高低区间的百分位。全历史验证：<b>胜率对位置不敏感</b>（确认组低位71.7% ~ 顶部75.6%，高位前半场78.0%/后半场73.3%）——但<b>风险不对称</b>：位置&gt;85%的高位票万一失败，10日内最大回撤中位 <b style="color:#c0392b;">-14.9%</b>（非高位仅-8.7%）。<b>高位票可参与但减半仓，破D1最低价立刻离场</b>。
-<b>▎「确认后逐日」</b>（③区）：D1~D5每天涨幅色块 <span class="chip big">≥6%</span><span class="chip up">涨</span><span class="chip dn">跌</span><span class="chip na">未走</span>，一眼看出确认后哪天涨的。
-</div>
-</section>
-<br><i style="color:#7f8c8d;">历史统计口径，含一字板等买不进情形，不构成个人投资建议。</i>
+<p class="cond">筛选条件：00/60开头非ST · 急跌≤-4% · 20日内涨停基因 · 量比&gt;1 · 换手3%~10% · 流通市值40~200亿　｜　最新入池 __N__ 只</p>
+<div class="wrap"><table>
+<thead><tr><th>代码</th><th>名称</th><th>日K</th><th>60分</th><th>30分</th><th>15分</th><th>5分</th><th>今日涨幅%</th><th>量比</th><th>换手%</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
+<tbody>__ROWS__</tbody></table></div>
 <script>
-var cur='all';
-var zfl={1:'all',2:'all',3:'all'};
-function fm(f,tr){
-  var s=tr.dataset.sig||'';
-  if(f=='star')return +tr.dataset.star>=3;
-  if(f=='px')return tr.dataset.px==='偏洗盘';
-  if(f=='偏出货'||f=='中性')return tr.dataset.px===f;
-  if(f=='确认')return s.indexOf('确认(74')>=0;
-  if(f=='部分确认')return s.indexOf('部分确认')>=0;
-  if(f=='待确认')return s.indexOf('待确认')>=0;
-  if(f=='排雷')return s.indexOf('排雷')>=0;
-  return s.indexOf(f)>=0;
-}
-function zfToggle(k,btn,ev){
-  ev.stopPropagation();
-  document.querySelectorAll('.zmenu').forEach(function(m){if(m.dataset.zk!==String(k))m.classList.remove('open')});
-  btn.closest('.zwrap').querySelector('.zmenu').classList.toggle('open');
-}
-function zfSet(k,f,ob){
-  zfl[k]=f;
-  var w=ob.closest('.zwrap');
-  w.querySelectorAll('.zmenu button').forEach(function(b){b.classList.remove('on')});
-  ob.classList.add('on');
-  var zfb=w.querySelector('.zfbtn');
-  zfb.classList.toggle('act',f!=='all');
-  zfb.textContent=(f==='all')?'▾':'▾ '+ob.textContent;
-  w.querySelector('.zmenu').classList.remove('open');
-  apply();
-}
-document.addEventListener('click',function(e){
-  if(!e.target.closest('.zwrap'))document.querySelectorAll('.zmenu').forEach(function(m){m.classList.remove('open')});
-});
-function zone(z,btn){
-  document.querySelectorAll('.zbtn').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');
-  document.querySelectorAll('.zone').forEach(function(s){s.style.display=(z=='all'||s.dataset.z==z)?'':'none';});
-  if(z!='all'){window.scrollTo(0,0);}else{document.getElementById('sec1').scrollIntoView();}
-}
-function filt(s,btn){cur=s;document.querySelectorAll('.fbtn').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');apply();}
-function apply(){
-  var q=document.getElementById('q').value.trim().toUpperCase();var n=0;
-  document.querySelectorAll('tbody tr[data-star]').forEach(function(tr){
-    var sec=tr.closest('section.zone');var zf=sec?(zfl[sec.dataset.z]||'all'):'all';
-    var ok=(cur=='all'||fm(cur,tr))&&(zf=='all'||fm(zf,tr));
-    if(ok){var tb=tr.closest('table'),tf=tb&&tb._filters;
-      if(tf)for(var k in tf){var td=tr.cells[k];if(!td){ok=false;break;}
-        var f=tf[k],txt=td.textContent.trim();
-        if(f.t=='v'){if(txt!==f.v){ok=false;break;}}
-        else if(f.t=='m'){if(f.v.indexOf(txt)<0){ok=false;break;}}
-        else if(f.t=='s'){var hit=false;for(var q=0;q<f.ks.length;q++)if(txt.toUpperCase().indexOf(f.ks[q])>=0){hit=true;break;}if(!hit){ok=false;break;}}
-        else{var x=numv(txt);if(isNaN(x)||(f.min!=null&&x<f.min)||(f.max!=null&&x>f.max)){ok=false;break;}}}}
-    if(ok&&q)ok=tr.textContent.toUpperCase().indexOf(q)>=0;
-    tr.style.display=ok?'':'none';if(ok)n++;
-  });
-  document.getElementById('cnt').textContent='显示 '+n+' 行';
-}
-apply();
-
-/* ================= 列头筛选（Excel式: 全部列） ================= */
-var curMenu=null;
-function numv(s){s=String(s).replace(/[%★,\s]/g,'');return /^-?\d+(\.\d+)?$/.test(s)?parseFloat(s):NaN;}
-function colInit(){
-  document.querySelectorAll('table').forEach(function(tb){
-    tb.querySelectorAll('thead th').forEach(function(th,ci){
-      th.classList.add('fth');
-      var b=document.createElement('button');b.className='cfbtn';b.textContent='▾';b.title='筛选本列';
-      b.onclick=function(ev){ev.stopPropagation();colToggle(tb,ci,b);};
-      th.appendChild(b);
-    });
+/* ==== 大盘实时: 上证指数 / 主力净流入 / 60·30·15·5分 KDJ ==== */
+var mktTimer=null;
+function mktInSession(){var d=new Date(),w=d.getDay();if(w===0||w===6)return false;var m=d.getHours()*100+d.getMinutes();return (m>=925&&m<=1132)||(m>=1258&&m<=1502);}
+function mktScript(url){
+  return new Promise(function(res){
+    var s=document.createElement('script'); s.src=url; var d=false;
+    s.onload=s.onerror=function(){ if(d)return; d=true; try{s.remove();}catch(e){} res(); };
+    document.head.appendChild(s);
   });
 }
-function colUnique(tb,ci){
-  var seen={},out=[];
-  tb.querySelectorAll('tbody tr').forEach(function(tr){
-    var td=tr.cells[ci];if(!td)return;
-    var t=td.textContent.trim();if(!t||t==='·'||t==='–')return;
-    if(!seen[t]){seen[t]=1;out.push(t);}
+function mktQuote(){
+  return mktScript('https://qt.gtimg.cn/q=sh000001&_='+Date.now()).then(function(){
+    var s=window['v_sh000001']; if(!s) return;
+    var p=s.split('~'); if(p.length<35) return;
+    var price=parseFloat(p[3]), pct=parseFloat(p[32]), amt=parseFloat(p[37])/1e4;
+    var c=pct>0.001?'#c0392b':(pct<-0.001?'#1e8449':'#566573'), sg=pct>0.001?'+':'';
+    document.getElementById('mktIdx').innerHTML='<b style="font-size:15px;color:'+c+';">上证 '+price.toFixed(2)+'</b> <b style="color:'+c+';">'+sg+pct.toFixed(2)+'%</b> <span style="color:#7f8c8d;font-size:11px;">高'+p[33]+' 低'+p[34]+(isFinite(amt)?' 额'+amt.toFixed(0)+'亿':'')+'</span>';
   });
-  return out.sort();
 }
-function colToggle(tb,ci,btn){
-  if(curMenu){curMenu.remove();curMenu=null;}
-  var vals=colUnique(tb,ci);
-  var cur=tb._filters?tb._filters[ci]||null:null;
-  var numeric=vals.length>0&&vals.every(function(v){return !isNaN(numv(v));});
-  var m=document.createElement('div');m.className='cmenu';
-  if(vals.length<=15){
-    var sel=new Set();
-    if(cur&&cur.t=='m')cur.v.forEach(function(x){sel.add(x);});
-    else if(cur&&cur.t=='v')sel.add(cur.v);
-    var h='<div class="clist">';
-    vals.forEach(function(v){var on=sel.has(v);h+='<button class="copt'+(on?' on':'')+'" data-v="'+v.replace(/"/g,'&quot;')+'">'+(on?'✓ ':'')+v+'</button>';});
-    h+='</div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    m.innerHTML=h;
-    m.querySelectorAll('.copt').forEach(function(ob){ob.onclick=function(ev){ev.stopPropagation();
-      var v=ob.dataset.v;
-      if(sel.has(v)){sel.delete(v);ob.classList.remove('on');ob.textContent=v;}
-      else{sel.add(v);ob.classList.add('on');ob.textContent='✓ '+v;}
-    };});
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      colSet(tb,ci,sel.size?{t:'m',v:Array.from(sel)}:null);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
-  }else if(numeric){
-    m.innerHTML='<div class="crange"><input class="cmin" type="number" placeholder="最小" step="any"><span>~</span><input class="cmax" type="number" placeholder="最大" step="any"></div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    if(cur&&cur.t=='r'){m.querySelector('.cmin').value=cur.min!=null?cur.min:'';m.querySelector('.cmax').value=cur.max!=null?cur.max:'';}
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      var mn=m.querySelector('.cmin').value,mx=m.querySelector('.cmax').value;
-      var f=(mn!==''||mx!=='')?{t:'r',min:mn===''?null:parseFloat(mn),max:mx===''?null:parseFloat(mx)}:null;
-      colSet(tb,ci,f);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
-  }else{
-    m.innerHTML='<div class="crange"><input class="csub" type="text" placeholder="多关键词用逗号/空格隔开"></div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    if(cur&&cur.t=='s')m.querySelector('.csub').value=cur.ks.join(' ');
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      var s=m.querySelector('.csub').value.trim();
-      var ks=s?s.split(/[,，\s]+/).filter(Boolean).map(function(x){return x.toUpperCase();}):null;
-      colSet(tb,ci,ks?{t:'s',ks:ks}:null);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
+function mktFlow(){
+  window.mktFlowCb=function(j){
+    try{
+      var d=j.data.diff[0], v=(+d.f62)/1e8, p=+d.f184;
+      var c=v>0?'#c0392b':(v<0?'#1e8449':'#566573');
+      document.getElementById('mktFlow').innerHTML='主力净流入 <b style="color:'+c+';">'+(v>0?'+':'')+v.toFixed(1)+'亿</b> <span style="font-size:11px;color:#7f8c8d;">('+(p>0?'+':'')+p.toFixed(2)+'%)</span>';
+    }catch(e){}
+  };
+  return mktScript('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001&fields=f2,f3,f62,f184&cb=mktFlowCb&_='+Date.now());
+}
+function mktKdjCalc(rows){
+  var K=50,D=50,arr=[];
+  for(var i=0;i<rows.length;i++){
+    var s=Math.max(0,i-8), hn=-1e9, ln=1e9, j;
+    for(j=s;j<=i;j++){ var h=+rows[j].high, l=+rows[j].low; if(h>hn)hn=h; if(l<ln)ln=l; }
+    var rsv = hn===ln ? 50 : (+rows[i].close-ln)/(hn-ln)*100;
+    K=K*2/3+rsv/3; D=D*2/3+K/3;
+    arr.push({k:K,d:D});
   }
-  document.body.appendChild(m);
-  var r=btn.getBoundingClientRect();
-  m.style.left=Math.max(6,Math.min(r.left,window.innerWidth-170))+'px';
-  m.style.top=Math.min(r.bottom+3,window.innerHeight-200)+'px';
-  curMenu=m;
+  return arr;
 }
-function colSet(tb,ci,f){
-  tb._filters=tb._filters||{};
-  if(f)tb._filters[ci]=f;else delete tb._filters[ci];
-  tb.querySelectorAll('thead th').forEach(function(th,c){
-    var b=th.querySelector('.cfbtn');
-    if(b)b.classList.toggle('act',!!(tb._filters&&tb._filters[c]));
+function mktKdjTxt(a){
+  if(!a||a.length<2) return '--';
+  var x=a[a.length-1], y=a[a.length-2];
+  var tag=x.k<=20?' 低位':(x.k>=80?' 高位':'');
+  var dir=x.k>y.k+0.05?'↑':(x.k<y.k-0.05?'↓':'→');
+  var cr=(y.k<=y.d&&x.k>x.d)?' 金叉':((y.k>=y.d&&x.k<x.d)?' 死叉':'');
+  var c=x.k>x.d?'#c0392b':'#1e8449';
+  return '<span style="color:#7f8c8d;">K</span> <b style="color:'+c+';">'+x.k.toFixed(1)+'</b> <span style="color:#7f8c8d;">D</span> '+x.d.toFixed(1)+' '+dir+tag+cr;
+}
+function mktKdjOne(sc){
+  var nm='__mk'+sc;
+  var url='https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20'+nm+'=/CN_MarketDataService.getKLineData?symbol=sh000001&scale='+sc+'&ma=no&datalen=120&_='+Date.now();
+  return mktScript(url).then(function(){
+    var rows=window[nm];
+    if(!rows||!rows.length) return;
+    var a=mktKdjCalc(rows), el=document.getElementById('mkK'+sc);
+    if(el) el.innerHTML=(sc==240?'日K ':sc+'分 ')+mktKdjTxt(a);
+    if(sc===5) mktSpark(rows);
   });
-  apply();
 }
-document.addEventListener('click',function(e){
-  if(curMenu&&!e.target.closest('.cmenu')&&!e.target.classList.contains('cfbtn')){curMenu.remove();curMenu=null;}
-});
-colInit();
+function mktSpark(rows){
+  try{
+    var day=rows[rows.length-1].day.slice(0,10), pts=[], i;
+    for(i=0;i<rows.length;i++) if(rows[i].day.slice(0,10)===day) pts.push(+rows[i].close);
+    if(pts.length<2) return;
+    var mn=Math.min.apply(null,pts), mx=Math.max.apply(null,pts), rng=(mx-mn)||1, xy=[];
+    for(i=0;i<pts.length;i++){ var x=i/(pts.length-1)*160, y=28-(pts[i]-mn)/rng*24; xy.push(x.toFixed(1)+','+y.toFixed(1)); }
+    var col=pts[pts.length-1]>=pts[0]?'#c0392b':'#1e8449';
+    document.getElementById('mktSpark').innerHTML='<polyline fill="none" stroke="'+col+'" stroke-width="1.5" points="'+xy.join(' ')+'"/>';
+  }catch(e){}
+}
+function mktRefresh(){
+  try{ mktQuote(); mktFlow(); [240,60,30,15,5].forEach(function(sc){ mktKdjOne(sc); }); }catch(e){}
+  var d=new Date(), pad=function(n){ return ('0'+n).slice(-2); };
+  var st=document.getElementById('mktStamp'); if(st) st.textContent='更新 '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  clearTimeout(mktTimer);
+  mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);
+}
+setTimeout(mktRefresh, 300);
 
-/* ================= 吸附头高度动态测量（防错位） ================= */
-function hdFix(){
-  var h=document.getElementById('headbar');
-  if(h)document.documentElement.style.setProperty('--hd',h.offsetHeight+'px');
-}
-window.addEventListener('resize',hdFix);
-window.addEventListener('load',hdFix);
-hdFix();
-
-/* ================= 实时行情刷新（腾讯行情 · 跨域 script 注入） ================= */
-var lvOn=true, lvTimer=null, lvCodes=[], lvQuotes={};
-function lvToday(){var d=new Date();return ''+d.getFullYear()+('0'+(d.getMonth()+1)).slice(-2)+('0'+d.getDate()).slice(-2);}
-function lvInSession(){
-  var d=new Date(),w=d.getDay();if(w===0||w===6)return false;
-  var m=d.getHours()*100+d.getMinutes();
-  return (m>=925&&m<=1132)||(m>=1258&&m<=1502);
-}
-function lvCollect(){
-  var seen={},arr=[];
-  document.querySelectorAll('tr[data-code]').forEach(function(tr){
-    var c=tr.dataset.code;if(c&&!seen[c]){seen[c]=1;arr.push(c);}
+/* 到位筛选Tab: 点击只看对应类别 */
+function fset(f, btn){
+  document.querySelectorAll('.fbtn').forEach(function(b){ b.classList.remove('on'); });
+  btn.classList.add('on');
+  document.querySelectorAll('#tk tbody tr').forEach(function(tr){
+    tr.style.display = (f === 'all' || tr.getAttribute('data-' + f) === '1') ? '' : 'none';
   });
-  lvCodes=arr;return arr;
 }
-function lvLoad(codes,cb){
-  var s=document.createElement('script');s.charset='GBK';
-  s.src='https://qt.gtimg.cn/q='+codes.join(',')+'&_='+Date.now();
-  var done=false;
-  s.onload=s.onerror=function(){if(done)return;done=true;try{s.remove();}catch(e){}cb();};
-  document.head.appendChild(s);
-}
-function lvApply(){
-  var tdy=lvToday(),okSet={},b1=0,b2=0;
-  document.querySelectorAll('tr[data-code]').forEach(function(tr){
-    var code=tr.dataset.code,s=window['v_'+code];
-    if(!s)return;
-    var p=s.split('~');
-    if(p.length<35)return;
-    var price=parseFloat(p[3]),pct=parseFloat(p[32]);
-    if(!isFinite(price)||price<=0)return;
-    okSet[code]=1;
-    var col = pct>0.001?'#c0392b':(pct<-0.001?'#1e8449':'#566573');
-    var sign = pct>0.001?'+':'';
-    var d0=parseFloat(tr.dataset.d0low||'');
-    var d1d=tr.dataset.d1date||'';
-    var lq=tr.querySelector('.lq');
-    if(lq){
-      var html='<b style="color:'+col+';">'+price.toFixed(2)+'</b> <span style="font-size:11px;color:'+col+';">'+sign+pct.toFixed(2)+'%</span>';
-      if(!d1d&&isFinite(d0)&&d0>0&&price<d0){html+=' <span class="brk">破线</span>';b1++;}
-      lq.innerHTML=html;lq.style.color='';
-    }
-    if(isFinite(d0)&&d0>0&&isFinite(price)&&price>0&&(!d1d||d1d===tdy)){
-      var cl=tr.querySelector('.lv-close');if(cl)cl.innerHTML=price.toFixed(2)+' <span class="nowtag">今</span>';
-      var vs=tr.querySelector('.lv-vs');
-      if(vs){
-        var g=(price-d0)/d0*100;
-        if(g<=0.001){vs.style.background='#fdedec';vs.innerHTML='<b style="color:#c0392b;">破线</b>';b2++;tr.classList.add('brkrow');}
-        else{vs.style.background='';vs.innerHTML='<b style="color:'+(g<1?'#d35400':'#1e8449')+';">+'+g.toFixed(1)+'%</b>';tr.classList.remove('brkrow');}
-      }
-    }
-  });
-  return {ok:Object.keys(okSet).length,b1:b1,b2:b2};
-}
-function lvDone(){
-  var r=lvApply();
-  var d=new Date(),pad=function(n){return ('0'+n).slice(-2);};
-  var hh=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
-  var sess=lvInSession();
-  document.getElementById('lvmsg').innerHTML=(sess?'<b style="color:#7dcea0;">盘中实时</b>':'<span style="color:#f8c471;">非交易时段·显示最近价</span>')
-    +' · 更新 '+hh+' · 覆盖 '+r.ok+'/'+lvCodes.length+' 只';
-  document.getElementById('lvbrk1').textContent=r.b1;
-  document.getElementById('lvbrk2').textContent=r.b2;
-  hdFix();
-  var dot=document.getElementById('lvdot');
-  dot.className='dot'+(lvOn?'':(sess?'':' off'));
-  clearTimeout(lvTimer);
-  if(lvOn)lvTimer=setTimeout(lvRefresh,sess?20000:120000);
-}
-function lvRefresh(){
-  if(!lvOn)return;
-  var codes=lvCollect();if(!codes.length)return;
-  var B=90,bs=[],i;
-  for(i=0;i<codes.length;i+=B)bs.push(codes.slice(i,i+B));
-  var k=0;
-  (function next(){
-    if(k>=bs.length){lvDone();return;}
-    lvLoad(bs[k++],function(){setTimeout(next,50);});
-  })();
-}
-function lvToggle(){
-  lvOn=!lvOn;
-  document.getElementById('lvbtn').textContent=lvOn?'暂停':'继续';
-  document.getElementById('lvmsg').innerHTML=lvOn?'继续刷新中…':'已暂停（点「继续」恢复）';
-  hdFix();
-  clearTimeout(lvTimer);
-  if(lvOn)lvRefresh();
-}
-setTimeout(lvRefresh,600);
 </script>
 </body></html>""" \
-        .replace('__LAST__', last).replace('__WK__', _wk(last)).replace('__LIVENOTE__', _live_note) \
-        .replace('__CARDS__', cards) \
-        .replace('__NWATCH__', str(len(watch))).replace('__NTOP__', str(len(watch_top))) \
-        .replace('__WATCH_REST__', _table(D0_COLS, watch.iloc[30:], '#fdfefe', live='price') if len(watch)>30 else '') \
-        .replace('__WATCH__', _table(D0_COLS, watch_top, '#fdfefe', live='price')) \
-        .replace('__NREST__', str(max(0, len(watch)-len(watch_top)))) \
-        .replace('__SIGDATE__', (chk_dates[-1] if chk_dates else '-')) \
-        .replace('__NSIG__', str(len(sig_recent))) \
-        .replace('__SIG__', _table(D1_COLS, sig_recent, '#fdfefe', live='d1') if len(sig_recent) else '<p style="color:#7f8c8d;">最近两个确认日无确认信号</p>') \
-        .replace('__REVIEW__', _table(D2_COLS, review, '#fdfefe') if len(review) else '')
+        .replace('__LAST__', last).replace('__WK__', wk) \
+        .replace('__N__', str(len(rows))).replace('__ROWS__', ''.join(trs))
     open(os.path.join(STK, 'watchlist_tracker.html'), 'w').write(html)
     open(os.path.join(STK, 'index.html'), 'w').write(html)
     print('看板已生成 watchlist_tracker.html')
 
+# ================= 新选股逻辑：日K刚到位 / 日K刚启动（2026-12-27） =================
+def _minute_bars(code, kind, upto, cache_dir, timeout=8):
+    import json as _json, urllib.request as _u
+    os.makedirs(cache_dir, exist_ok=True)
+    fn = os.path.join(cache_dir, '%s_%s.json' % (kind, code))
+    meta = None
+    if os.path.exists(fn):
+        try: meta = _json.load(open(fn))
+        except Exception: meta = None
+    now = datetime.datetime.now(); today = now.strftime('%Y%m%d')
+    need_fetch = meta is None
+    if meta:
+        ft = str(meta.get('t', ''))
+        if ft[:8] < upto: need_fetch = True
+        elif ft[:8] == upto and today > upto and now.hour >= 15 and ft[8:12] < '1500': need_fetch = True
+    if need_fetch:
+        for host in ('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=',
+                     'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param='):
+            try:
+                with _u.urlopen('%s%s,%s,,,480,' % (host, code, kind), timeout=timeout) as r:
+                    d = _json.loads(r.read().decode())
+                arr = d['data'][code].get(kind) or []
+                rows = [[b[0], float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5])]
+                        for b in arr if isinstance(b, list) and len(b) >= 6 and b[0][:8] <= today]
+                if rows:
+                    meta = {'t': now.strftime('%Y%m%d%H%M'), 'bars': rows[-480:]}
+                    try: _json.dump(meta, open(fn, 'w'))
+                    except Exception: pass
+                    break
+            except Exception:
+                continue
+    bars = (meta or {}).get('bars') or []
+    return [b for b in bars if b[0][:8] <= upto]
+
+
+def _minute_kd_cci(code, kind, upto, cache_dir, timeout=8):
+    """分钟周期: 返回 (K,D,K前值,D前值,CCI,CCI前值); 数据不足返回None"""
+    rows = _minute_bars(code, kind, upto, cache_dir, timeout)
+    if len(rows) < 20:
+        return None
+    c = pd.Series([b[2] for b in rows]); h = pd.Series([b[3] for b in rows]); l = pd.Series([b[4] for b in rows])
+    ln = l.rolling(9, min_periods=1).min(); hn = h.rolling(9, min_periods=1).max()
+    rsv = ((c - ln) / (hn - ln).replace(0, np.nan) * 100).fillna(50)
+    ks = rsv.ewm(alpha=1/3, adjust=False).mean()
+    ds = ks.ewm(alpha=1/3, adjust=False).mean()
+    tp = (h + l + c) / 3
+    ma = tp.rolling(14, min_periods=14).mean()
+    md = tp.rolling(14, min_periods=14).apply(lambda x: float(np.abs(x - x.mean()).mean()), raw=True)
+    cci = (tp - ma) / (0.015 * md.replace(0, np.nan))
+    i = len(rows) - 1
+    def _v(s, j):
+        return float(s.iloc[j]) if pd.notna(s.iloc[j]) else np.nan
+    return (_v(ks, i), _v(ds, i), _v(ks, i-1), _v(ds, i-1), _v(cci, i), _v(cci, i-1))
+
+
+def build_scan():
+    df = pd.read_csv(CSV)
+    df = df.sort_values(['code', 'date']).reset_index(drop=True)
+    g = df.groupby('code', sort=False)
+    df['prev_close'] = g['close'].shift(1)
+    df['chg'] = df['close'] / df['prev_close'] - 1
+    low9 = g['low'].transform(lambda s: s.rolling(9, min_periods=1).min())
+    high9 = g['high'].transform(lambda s: s.rolling(9, min_periods=1).max())
+    rsv = ((df['close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
+    df['K'] = rsv.groupby(df['code'], sort=False).transform(lambda s: s.ewm(alpha=1/3, adjust=False).mean())
+    df['D'] = df.groupby(df['code'], sort=False)['K'].transform(lambda s: s.ewm(alpha=1/3, adjust=False).mean())
+    df['K_prev'] = df.groupby('code', sort=False)['K'].shift(1)
+    df['D_prev'] = df.groupby('code', sort=False)['D'].shift(1)
+    df['prev_low'] = g['low'].shift(1)
+    df['vol_ma5'] = g['volume'].transform(lambda s: s.shift(1).rolling(5, min_periods=3).mean())
+    df['vrat'] = df['volume'] / df['vol_ma5']
+    _uni = pd.read_csv(os.path.join(STK, 'universe.csv'))
+    df['turn'] = df['code'].map(_uni.set_index('code')['float_shares_yi'])
+    df['turn_pct'] = df['volume'] / (df['turn'] * 1e4)
+    df['mcap'] = df['turn'] * df['close']
+    df = df.merge(_uni[['code', 'name']], on='code', how='left')
+
+    # 周K（W-FRI聚合）: 周K刚到位/刚启动
+    _dw = df[['code', 'date', 'high', 'low', 'close']].copy()
+    _dw['_wk'] = pd.to_datetime(_dw['date']).dt.to_period('W-FRI')
+    wdf = _dw.groupby(['code', '_wk'], sort=True).agg(high=('high', 'max'), low=('low', 'min'), close=('close', 'last')).reset_index()
+    wdf = wdf.sort_values(['code', '_wk']).reset_index(drop=True)
+    wg = wdf.groupby('code', sort=False)
+    wln = wg['low'].transform(lambda s: s.rolling(9, min_periods=1).min())
+    whn = wg['high'].transform(lambda s: s.rolling(9, min_periods=1).max())
+    wrsv = ((wdf['close'] - wln) / (whn - wln).replace(0, np.nan) * 100).fillna(50)
+    wdf['wK'] = wrsv.groupby(wdf['code']).transform(lambda s: s.ewm(alpha=1/3, adjust=False).mean())
+    wdf['wD'] = wdf.groupby('code')['wK'].transform(lambda s: s.ewm(alpha=1/3, adjust=False).mean())
+    wdf['wKp'] = wdf.groupby('code')['wK'].shift(1)
+    wdf['wDp'] = wdf.groupby('code')['wD'].shift(1)
+    _wl = wdf.groupby('code').tail(1).set_index('code')
+
+    last = df['date'].max()
+    cur = df[df['date'] == last].copy()
+    cur['周K'] = cur['code'].map(_wl['wK']); cur['周K_D'] = cur['code'].map(_wl['wD'])
+    cur['周K_prev'] = cur['code'].map(_wl['wKp']); cur['周K_Dprev'] = cur['code'].map(_wl['wDp'])
+    cond_arr = (cur['K_prev'] > 20) & (cur['K'] <= 20)
+    cond_st = (cur['K'] <= 20) & (cur['K'] > cur['K_prev'])
+    w_arr = (cur['周K_prev'] > 20) & (cur['周K'] <= 20)
+    w_st = (cur['周K'] <= 20) & (cur['周K'] > cur['周K_prev'])
+    day_ok = cond_arr | cond_st
+    wk_ok = w_arr | w_st
+    turn_ok = (cur['turn_pct'] >= 3) & (cur['turn_pct'] <= 10)
+    cap_ok = (cur['mcap'] >= 40) & (cur['mcap'] <= 200)
+    bottom_ok = day_ok & wk_ok
+    # 上涨阶段分支：周K、日K都在D上方（多头）且 日K≤65
+    up_ok = (cur['周K'] > cur['周K_D']) & (cur['K'] > cur['D']) & (cur['K'] <= 65)
+    allok = (bottom_ok | up_ok) & turn_ok & cap_ok
+    sel = cur[allok].copy()
+    sel['分类'] = np.where(bottom_ok[allok] & cond_st[allok], '刚启动',
+                   np.where(bottom_ok[allok], '刚到位', '上涨'))
+    sel['周K分类'] = np.where(bottom_ok[allok] & w_st[allok], '周K启动',
+                    np.where(bottom_ok[allok], '周K到位', '周K上涨'))
+    print('选股(日K+周K+换手3~10%%+市值40~200亿): 底部%d + 上涨分支%d → 去重后%d | 刚启动%d 刚到位%d 上涨%d' % (
+        int((bottom_ok & turn_ok & cap_ok).sum()), int((up_ok & turn_ok & cap_ok & ~bottom_ok).sum()), len(sel),
+        int((sel['分类']=='刚启动').sum()), int((sel['分类']=='刚到位').sum()), int((sel['分类']=='上涨').sum())), flush=True)
+
+    import concurrent.futures as _cf
+    kinds = [('60分K', 'm60'), ('30分K', 'm30'), ('15分K', 'm15'), ('5分K', 'm5')]
+    upto = str(last).replace('-', '')
+    cdir = os.path.join(STK, 'min_cache')
+    res = {}
+    def _job(c):
+        return c, {nm: _minute_kd_cci(c, kd, upto, cdir) for nm, kd in kinds}
+    print('抓取分钟K/CCI (并集%d只, 线程10)...' % len(sel), flush=True)
+    with _cf.ThreadPoolExecutor(max_workers=10) as ex:
+        for c, rr in ex.map(_job, sel['code'].tolist()):
+            res[c] = rr
+
+    for nm, _ in kinds:
+        sel[nm] = [res[c][nm][0] if res[c][nm] else np.nan for c in sel['code']]
+        sel[nm + '_D'] = [res[c][nm][1] if res[c][nm] else np.nan for c in sel['code']]
+        sel[nm + '_prev'] = [res[c][nm][2] if res[c][nm] else np.nan for c in sel['code']]
+        sel[nm + '_Dprev'] = [res[c][nm][3] if res[c][nm] else np.nan for c in sel['code']]
+        cc = nm[:-1] + 'CCI'
+        sel[cc] = [res[c][nm][4] if res[c][nm] else np.nan for c in sel['code']]
+        sel[cc + '_prev'] = [res[c][nm][5] if res[c][nm] else np.nan for c in sel['code']]
+
+    # 日CCI
+    _sel = set(sel['code'])
+    sub = df[df['code'].isin(_sel)].copy()
+    sub['tp'] = (sub['high'] + sub['low'] + sub['close']) / 3
+    gg = sub.groupby('code', sort=False)
+    sub['ma14'] = gg['tp'].transform(lambda s: s.rolling(14, min_periods=14).mean())
+    sub['md14'] = gg['tp'].transform(lambda s: s.rolling(14, min_periods=14).apply(lambda x: float(np.abs(x - x.mean()).mean()), raw=True))
+    sub['CCI'] = (sub['tp'] - sub['ma14']) / (0.015 * sub['md14'].replace(0, np.nan))
+    sub['CCI_prev'] = sub.groupby('code', sort=False)['CCI'].shift(1)
+    _cl = sub[sub['date'] == last].set_index('code')
+    sel['日CCI'] = sel['code'].map(_cl['CCI'])
+    sel['日CCI_prev'] = sel['code'].map(_cl['CCI_prev'])
+
+    out = pd.DataFrame({
+        '日期': sel['date'],
+        '代码': sel['code'],
+        '名称': sel['name'],
+        '分类': sel['分类'],
+        '周K分类': sel['周K分类'],
+        '周K': sel['周K'].round(1), '周K_D': sel['周K_D'].round(1),
+        '周K_prev': sel['周K_prev'].round(1), '周K_Dprev': sel['周K_Dprev'].round(1),
+        '日K': sel['K'].round(1), '日K_D': sel['D'].round(1),
+        '日K_prev': sel['K_prev'].round(1), '日K_Dprev': sel['D_prev'].round(1),
+        '日CCI': sel['日CCI'].round(1), '日CCI_prev': sel['日CCI_prev'].round(1),
+        '今日涨幅%': (sel['chg'] * 100).round(1),
+        '换手%': sel['turn_pct'].round(2),
+        '量比': sel['vrat'].round(2),
+        '市值(亿)': sel['mcap'].round(1),
+        '昨日最低价': sel['prev_low'].round(2),
+        '今日最低价': sel['low'].round(2),
+        '收盘': sel['close'].round(2),
+    })
+    for nm, _ in kinds:
+        cc = nm[:-1] + 'CCI'
+        out[nm] = sel[nm].round(1); out[nm + '_D'] = sel[nm + '_D'].round(1)
+        out[nm + '_prev'] = sel[nm + '_prev'].round(1); out[nm + '_Dprev'] = sel[nm + '_Dprev'].round(1)
+        out[cc] = sel[cc].round(1); out[cc + '_prev'] = sel[cc + '_prev'].round(1)
+    out['_o'] = (out['分类'] != '刚启动').astype(int)
+    out = out.sort_values(['_o', '今日涨幅%']).drop(columns='_o').reset_index(drop=True)
+    out.to_csv(os.path.join(STK, 'watchlist_tracker.csv'), index=False, encoding='utf-8-sig')
+    print('输出 %d 行' % len(out), flush=True)
+    return out
+
+
+def to_html_scan(out):
+    last = str(out['日期'].max()) if len(out) else ''
+    wk = _wk(last) if last else ''
+    n = len(out); nst = int((out['分类'] == '刚启动').sum()); narr = int((out['分类'] == '刚到位').sum())
+    nup = int((out['分类'] == '上涨').sum())
+    # 到位/金叉统计 + 排序: 30分到位 -> 30分金叉 -> 分类 -> 涨幅
+    _d30 = (out['30分K'] <= 20).fillna(False)
+    _d60 = (out['60分K'] <= 20).fillna(False)
+    _d15 = (out['15分K'] <= 20).fillna(False)
+    _d5 = (out['5分K'] <= 20).fillna(False)
+    _x30 = ((out['30分K_prev'] <= out['30分K_Dprev']) & (out['30分K'] > out['30分K_D'])).fillna(False)
+    n30, n60, n15, n5, nx30 = int(_d30.sum()), int(_d60.sum()), int(_d15.sum()), int(_d5.sum()), int(_x30.sum())
+    RED = '#f05a5a'; GRN = '#2ecc71'; GOLD = '#f1c40f'; GRY = '#8b93a1'; DIM = '#cfd6e0'
+    TRED = '#c0392b'; TGRN = '#1e8449'; TGOLD = '#b8860b'
+    _h1 = _d30.astype(int).values
+    _h2 = (_x30 & ~_d30).astype(int).values
+    _os = out['分类'].map({'刚启动': 0, '上涨': 1, '刚到位': 2}).fillna(2).astype(int)
+    _tmp = pd.DataFrame(out)
+    _tmp['_h1'] = _h1; _tmp['_h2'] = _h2; _tmp['_os'] = _os.values
+    out = _tmp.sort_values(['_h1', '_h2', '_os', '今日涨幅%'], ascending=[False, False, True, True]).reset_index(drop=True)
+
+    def _dir(v, pv, eps=0.05):
+        if pd.isna(v) or pd.isna(pv):
+            return ('', GRY)
+        v = float(v); pv = float(pv)
+        if v > pv + eps:
+            return ('↑', RED)
+        if v < pv - eps:
+            return ('↓', GRN)
+        return ('→', GRY)
+
+    def _cross(K, D, Kp, Dp):
+        if pd.isna(D) or pd.isna(Kp) or pd.isna(Dp):
+            return ''
+        K = float(K); D = float(D); Kp = float(Kp); Dp = float(Dp)
+        if Kp <= Dp and K > D:
+            return '金叉'
+        if Kp >= Dp and K < D:
+            return '死叉'
+        return ''
+
+    def mk_chip(label, K, D, Kp, Dp, cci, ccip):
+        """分钟周期: K值+箭头+到位/金叉; 到位或金叉时同块带 CCI 值+涨跌箭头"""
+        if pd.isna(K):
+            return '<span class="mk"><i>%s</i> —</span>' % label
+        K = float(K); done = K <= 20
+        ar, ac = _dir(K, Kp)
+        cross = _cross(K, D, Kp, Dp)
+        s = '<span class="mk%s"><i>%s</i> <b style="color:%s">%.1f</b><s style="color:%s">%s</s>' % (
+            ' done' if done else '', label, GOLD if done else DIM, K, ac, ar)
+        if cross:
+            s += '<em style="color:%s"> %s</em>' % (RED if cross == '金叉' else GRN, cross)
+        elif done:
+            s += '<em style="color:%s"> 到位</em>' % GOLD
+        return s + '</span>'
+
+    def day_chip(label, K, D, Kp, Dp):
+        if pd.isna(K):
+            return '<span class="mk"><i>%s</i> —</span>' % label
+        K = float(K); done = K <= 20
+        ar, ac = _dir(K, Kp)
+        cross = _cross(K, D, Kp, Dp)
+        s = '<span class="mk%s"><i>%s</i> <b style="color:%s">%.1f</b><s style="color:%s">%s</s>' % (
+            ' done' if done else '', label, GOLD if done else DIM, K, ac, ar)
+        if cross:
+            s += '<em style="color:%s"> %s</em>' % (RED if cross == '金叉' else GRN, cross)
+        elif done:
+            s += '<em style="color:%s"> 到位</em>' % GOLD
+        return s + '</span>'
+
+    def hb(tag, cci, ccip):
+        """顶部徽章(手机版): ★xx分到位/金叉 + 该周期CCI(数值+涨跌箭头)"""
+        if pd.isna(cci):
+            return '<span class="hb"><span class="hb-t">%s</span></span>' % tag
+        cf = float(cci)
+        ar2, ac2 = _dir(cf, ccip)
+        ccol2 = RED if cf > 100 else (GRN if cf < -100 else DIM)
+        return ('<span class="hb"><span class="hb-t">%s</span>'
+                '<span class="hb-c">CCI <b style="color:%s">%.0f</b><span style="color:%s">%s</span></span></span>') % (
+            tag, ccol2, cf, ac2, ar2)
+
+    def tcell(K, D, Kp, Dp, cci, ccip):
+        """网页表格版单元格: K值一行, 该周期到位/金叉时 CCI 在K值下面一行"""
+        if pd.isna(K):
+            return '<td class="ktd">·</td>'
+        K = float(K); done = K <= 20
+        ar, ac = _dir(K, Kp)
+        cross = _cross(K, D, Kp, Dp)
+        acL = TRED if ar == '↑' else (TGRN if ar == '↓' else '#7f8c8d')
+        line = '<div class="kv"><b style="color:%s">%.1f</b> <span style="color:%s">%s</span>' % (
+            TGOLD if done else '#2c3e50', K, acL, ar)
+        if cross:
+            line += ' <em style="color:%s">%s</em>' % (TRED if cross == '金叉' else TGRN, cross)
+        elif done:
+            line += ' <em style="color:%s;font-weight:700;">到位</em>' % TGOLD
+        line += '</div>'
+        sub = ''
+        if (done or cross == '金叉') and pd.notna(cci):
+            cf = float(cci)
+            ar2, _ = _dir(cf, ccip)
+            acL2 = TRED if ar2 == '↑' else (TGRN if ar2 == '↓' else '#7f8c8d')
+            ccol = TRED if cf > 100 else (TGRN if cf < -100 else '#34495e')
+            sub = '<div class="kci">CCI <b style="color:%s">%.0f</b><span style="color:%s">%s</span></div>' % (
+                ccol, cf, acL2, ar2)
+        return '<td class="ktd">%s%s</td>' % (line, sub)
+
+    def cat_badge(c):
+        if c == '刚启动':
+            return '<span class="bd" style="color:#ff8a8a;border-color:#5a2a2a;background:rgba(240,90,90,.10)">刚启动</span>'
+        if c == '上涨':
+            return '<span class="bd" style="color:#e8c15a;border-color:#5a4a1a;background:rgba(241,196,15,.08)">上涨</span>'
+        return '<span class="bd" style="color:#7fb3e8;border-color:#2a3f5a;background:rgba(127,179,232,.08)">刚到位</span>'
+
+    cards = []
+    trows = []
+    for _, r in out.iterrows():
+        _f30 = 1 if pd.notna(r.get('30分K')) and float(r.get('30分K')) <= 20 else 0
+        _f60 = 1 if pd.notna(r.get('60分K')) and float(r.get('60分K')) <= 20 else 0
+        _f15 = 1 if pd.notna(r.get('15分K')) and float(r.get('15分K')) <= 20 else 0
+        _f5 = 1 if pd.notna(r.get('5分K')) and float(r.get('5分K')) <= 20 else 0
+        _fx = 1 if _cross(r.get('30分K'), r.get('30分K_D'), r.get('30分K_prev'), r.get('30分K_Dprev')) == '金叉' else 0
+        _hot = 1 if (_f30 or _fx) else 0
+        chg = float(r['今日涨幅%'])
+        cls = 'up' if chg > 0 else ('dn' if chg < 0 else 'flat')
+        badges = cat_badge(r['分类'])
+        hbs = []
+        if _f30:
+            hbs.append(hb('★30分到位', r.get('30分CCI'), r.get('30分CCI_prev')))
+        elif _fx:
+            hbs.append(hb('★30分金叉', r.get('30分CCI'), r.get('30分CCI_prev')))
+        if _f60:
+            hbs.append(hb('★60分到位', r.get('60分CCI'), r.get('60分CCI_prev')))
+        if _f15:
+            hbs.append(hb('★15分到位', r.get('15分CCI'), r.get('15分CCI_prev')))
+        if _f5:
+            hbs.append(hb('★5分到位', r.get('5分CCI'), r.get('5分CCI_prev')))
+        hbs_html = ('<div class="hbs">%s</div>' % ''.join(hbs)) if hbs else ''
+        mid = ''.join([
+            day_chip('日K', r.get('日K'), r.get('日K_D'), r.get('日K_prev'), r.get('日K_Dprev')),
+            mk_chip('60分', r.get('60分K'), r.get('60分K_D'), r.get('60分K_prev'), r.get('60分K_Dprev'), None, None),
+            mk_chip('30分', r.get('30分K'), r.get('30分K_D'), r.get('30分K_prev'), r.get('30分K_Dprev'), None, None),
+            mk_chip('15分', r.get('15分K'), r.get('15分K_D'), r.get('15分K_prev'), r.get('15分K_Dprev'), None, None),
+            mk_chip('5分', r.get('5分K'), r.get('5分K_D'), r.get('5分K_prev'), r.get('5分K_Dprev'), None, None),
+            '<span class="mk"><i>换手</i> <b>%.2f%%</b></span>' % float(r['换手%']),
+        ])
+        vr = float(r['量比'])
+        vtag = ' <span class="tagf">放量</span>' if vr >= 1.5 else (' <span style="color:#8b93a1">缩量</span>' if vr < 0.8 else '')
+        wK = r.get('周K')
+        wKs = ('<span>周K <b>%.1f</b></span>' % float(wK)) if pd.notna(wK) else ''
+        bot = ('<span>量比 <b>%.2f</b>%s</span>'
+               '<span>市值 <b>%.1f亿</b></span>%s'
+               '<span>昨低 <b>%.2f</b></span><span>今低 <b>%.2f</b></span><span>收盘 <b>%.2f</b></span>') % (
+            vr, vtag, float(r['市值(亿)']), wKs, float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘']))
+        cards.append(
+            '<div class="card%s" data-d30="%d" data-d60="%d" data-d15="%d" data-d5="%d" data-x30="%d">'
+            '<div class="top"><span class="star">★</span><span class="nm">%s</span><span class="cd">%s</span> %s'
+            '<span class="chg %s">%+.2f%%</span></div>%s'
+            '<div class="mid">%s</div><div class="bot">%s</div></div>' % (
+                ' hot' if _hot else '', _f30, _f60, _f15, _f5, _fx,
+                r['名称'], str(r['代码'])[2:], badges, cls, chg, hbs_html, mid, bot))
+        catc = '#c0392b' if r['分类'] == '刚启动' else ('#b8860b' if r['分类'] == '上涨' else '#1a5276')
+        tchg = TRED if chg > 0 else (TGRN if chg < 0 else '#7f8c8d')
+        trows.append(
+            '<tr%s data-d30="%d" data-d60="%d" data-d15="%d" data-d5="%d" data-x30="%d">'
+            '<td>%s</td><td class="nm2">%s</td>'
+            '<td><b style="color:%s;">%s</b> <span style="color:#7f8c8d;font-size:11px;">%s</span></td>'
+            '%s%s%s%s%s%s'
+            '<td style="color:%s;font-weight:700;text-align:right;">%+.2f</td>'
+            '<td style="text-align:right;">%.2f</td><td style="text-align:right;">%.2f</td>'
+            '<td style="text-align:right;">%.1f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td></tr>' % (
+                ' class="hotrow"' if _hot else '', _f30, _f60, _f15, _f5, _fx,
+                r['代码'], r['名称'], catc, r['分类'], str(r.get('周K分类', '')),
+                tcell(r.get('周K'), r.get('周K_D'), r.get('周K_prev'), r.get('周K_Dprev'), None, None),
+                tcell(r.get('日K'), r.get('日K_D'), r.get('日K_prev'), r.get('日K_Dprev'), r.get('日CCI'), r.get('日CCI_prev')),
+                tcell(r.get('60分K'), r.get('60分K_D'), r.get('60分K_prev'), r.get('60分K_Dprev'), r.get('60分CCI'), r.get('60分CCI_prev')),
+                tcell(r.get('30分K'), r.get('30分K_D'), r.get('30分K_prev'), r.get('30分K_Dprev'), r.get('30分CCI'), r.get('30分CCI_prev')),
+                tcell(r.get('15分K'), r.get('15分K_D'), r.get('15分K_prev'), r.get('15分K_Dprev'), r.get('15分CCI'), r.get('15分CCI_prev')),
+                tcell(r.get('5分K'), r.get('5分K_D'), r.get('5分K_prev'), r.get('5分K_Dprev'), r.get('5分CCI'), r.get('5分CCI_prev')),
+                tchg, chg, float(r['换手%']), float(r['量比']), float(r['市值(亿)']),
+                float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘'])))
+
+    html = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>日K刚启动·刚到位选股看板</title>
+<style>
+*{box-sizing:border-box;}
+body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;padding:12px 12px 24px;color:#e6eaf0;font-size:13px;background:#0f1117;}
+.wrap{max-width:560px;margin:0 auto;}
+h1{font-size:16px;margin:2px 0 8px;font-weight:600;color:#e6eaf0;}
+h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
+.mktbar{background:#1c1f26;border:1px solid #2a2e37;border-radius:10px;padding:8px 10px;margin:6px 0 10px;font-size:12px;color:#cfd6e0;}
+.mkrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.mkrow+.mkrow{margin-top:6px;padding-top:6px;border-top:1px dashed #2a2e37;}
+.mktag{font-weight:700;color:#8fb8de;background:#1f2a3a;border-radius:4px;padding:1px 6px;white-space:nowrap;}
+.mkk{white-space:nowrap;background:#242833;border-radius:4px;padding:2px 7px;}
+.cond{color:#8b93a1;font-size:11px;line-height:1.5;margin:0 0 8px;}
+.fbar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px;}
+.fbtn{border:1px solid #2a2e37;background:#1c1f26;border-radius:14px;padding:4px 10px;font-size:12px;cursor:pointer;color:#cfd6e0;white-space:nowrap;}
+.fbtn.on{background:#2f3b52;border-color:#3d4b66;color:#fff;font-weight:600;}
+.card{background:#1c1f26;border:1px solid #262a33;border-radius:12px;padding:10px 12px;margin:0 0 10px;}
+.card .top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.star{color:#f1c40f;font-size:15px;display:none;}
+.nm{font-size:15px;font-weight:700;color:#fff;}
+.cd{color:#8b93a1;font-size:12px;}
+.bd{font-size:11px;border:1px solid #2f3a4a;border-radius:4px;padding:1px 5px;color:#9fb6cf;background:rgba(255,255,255,.03);white-space:nowrap;line-height:1.5;}
+.bd.gold{color:#f1c40f;border-color:#5c4a12;background:rgba(241,196,15,.10);font-weight:700;}
+.chg{margin-left:auto;font-size:17px;font-weight:700;}
+.chg.up{color:#f05a5a;} .chg.dn{color:#2ecc71;} .chg.flat{color:#8b93a1;}
+.hbs{display:flex;flex-wrap:wrap;gap:5px 6px;margin-top:6px;}
+.hb{display:inline-flex;flex-direction:column;align-items:center;line-height:1.3;padding:1px 6px 2px;border-radius:6px;border:1px solid #5c4a12;background:rgba(241,196,15,.10);white-space:nowrap;}
+.hb-t{font-size:11px;font-weight:700;color:#f1c40f;}
+.hb-c{font-size:10.5px;color:#8b93a1;}
+.mid{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:7px;font-size:12px;color:#cfd6e0;align-items:flex-start;}
+.kitem{display:flex;flex-direction:column;line-height:1.35;white-space:nowrap;}
+.kl i{font-style:normal;color:#8b93a1;}
+.kl b{font-weight:600;}
+.kl em{font-style:normal;}
+.kl s{text-decoration:none;}
+.kc{font-size:10.5px;color:#8b93a1;margin-top:1px;}
+.mk{white-space:nowrap;}
+.mk i{font-style:normal;color:#8b93a1;}
+.mk b{font-weight:600;}
+.mk em{font-style:normal;}
+.mk s{text-decoration:none;}
+.mk.done{background:rgba(241,196,15,.07);border-radius:4px;padding:0 4px;}
+.mk .cci{margin-left:3px;font-size:11px;color:#8b93a1;}
+.mk .cci s{text-decoration:none;}
+.bot{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px;font-size:11.5px;color:#8b93a1;}
+.bot b{color:#cfd6e0;font-weight:600;}
+.tagf{color:#f1c40f;font-size:11px;}
+@keyframes hotblink{0%,100%{background:#1c1f26;border-color:#262a33;}50%{background:#3a3220;border-color:#8a6d1a;}}
+.card.hot{animation:hotblink 1.1s infinite;border-left:3px solid #e67e22;}
+.card.hot .star{display:inline;}
+.section-title{font-size:12px;color:#8b93a1;margin:2px 0 6px;}
+@media (max-width:420px){body{padding:10px 8px 20px;} .card{padding:9px 10px;} .nm{font-size:14px;} .chg{font-size:16px;}}
+#tblwrap{display:none;}
+@media (min-width:641px){
+ body{background:#f4f6f7;color:#2c3e50;padding:16px 20px;}
+ .wrap{max-width:1560px;}
+ h1{color:#2c3e50;font-size:18px;margin:4px 0 10px;}
+ h1 small{color:#7f8c8d;}
+ .mktbar{background:#fff;border:1px solid #e5e8e8;border-radius:8px;color:#2c3e50;box-shadow:0 1px 4px rgba(0,0,0,.08);padding:10px 12px;}
+ .mkrow+.mkrow{border-top:1px dashed #e5e8e8;padding-top:6px;margin-top:6px;}
+ .mktag{color:#1a5276;background:#eaf2f8;}
+ .mkk{background:#f4f6f7;color:#2c3e50;}
+ .cond{color:#7f8c8d;font-size:12px;margin:0 0 8px;}
+ .fbar{gap:8px;margin:0 0 8px;}
+ .fbtn{background:#fff;border:1px solid #cfd8dc;border-radius:16px;color:#34495e;padding:5px 12px;font-size:12px;}
+ .fbtn.on{background:#1a5276;border-color:#1a5276;color:#fff;}
+ #cards{display:none;}
+ #tblwrap{display:block;overflow-x:auto;background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);}
+ table{border-collapse:collapse;width:100%;font-size:12.5px;}
+ th{background:#2c3e50;color:#fff;padding:6px 8px;text-align:left;white-space:nowrap;font-weight:500;}
+ td{padding:4px 8px;border-bottom:1px solid #eef1f2;white-space:nowrap;vertical-align:top;color:#2c3e50;}
+ tbody tr:hover{background:#f8fbfd;}
+ td.nm2{font-weight:600;}
+ .ktd .kv{line-height:1.4;}
+ .ktd em{font-style:normal;font-size:11.5px;}
+ .kci{font-size:11px;color:#7f8c8d;line-height:1.3;margin-top:1px;}
+ @keyframes tblblink{0%,100%{background:#fff8e1;}50%{background:#ffe082;}}
+ tr.hotrow{animation:tblblink 1.1s infinite;}
+ tr.hotrow td{border-bottom-color:#ffe082;}
+ tr.hotrow td:first-child{border-left:3px solid #e67e22;}
+}
+</style></head><body>
+<div class="wrap">
+<h1>日K刚启动 / 刚到位 选股 <small>数据截止 __LAST__（__WK__）</small></h1>
+<div class="mktbar" id="mktbar">
+<div class="mkrow">
+<span class="mktag">大盘实时</span>
+<span id="mktIdx">上证 --</span>
+<span id="mktFlow">主力净流入 --</span>
+<svg id="mktSpark" viewBox="0 0 160 30" width="160" height="30" aria-hidden="true"></svg>
+<span id="mktStamp" style="margin-left:auto;color:#95a5a6;font-size:11px;">--</span>
+</div>
+<div class="mkrow">
+<span class="mkk" id="mkK240">日K --</span>
+<span class="mkk" id="mkK60">60分 --</span>
+<span class="mkk" id="mkK30">30分 --</span>
+<span class="mkk" id="mkK15">15分 --</span>
+<span class="mkk" id="mkK5">5分 --</span>
+</div>
+</div>
+<p class="cond">选股：①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；两者满足其一，且 换手率 3%~10% 且 流通市值 40~200亿　｜　共 __N__ 只（刚启动 __NS__ / 刚到位 __NA__ / 上涨 __NU__）</p>
+<div class="fbar" id="fbar">
+<button class="fbtn on" data-f="all" onclick="fset('all',this)">池内 __N__ 只</button>
+<button class="fbtn" data-f="d30" onclick="fset('d30',this)">★30分到位 __N30__ 只</button>
+<button class="fbtn" data-f="d60" onclick="fset('d60',this)">60分到位 __N60__ 只</button>
+<button class="fbtn" data-f="d15" onclick="fset('d15',this)">15分到位 __N15__ 只</button>
+<button class="fbtn" data-f="d5" onclick="fset('d5',this)">5分到位 __N5__ 只</button>
+<button class="fbtn" data-f="x30" onclick="fset('x30',this)">30分K金叉 __NX30__ 只</button>
+</div>
+<div id="cards">__CARDS__</div>
+<div id="tblwrap"><table id="tk">
+<thead><tr><th>代码</th><th>名称</th><th>分类</th><th>周K</th><th>日K</th><th>60分K</th><th>30分K</th><th>15分K</th><th>5分K</th><th>今日涨幅%</th><th>换手%</th><th>量比</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
+<tbody>__TROWS__</tbody></table></div>
+</div>
+<script>
+/* ==== 大盘实时: 上证指数 / 主力净流入 / 日K·60·30·15·5分 KDJ ==== */
+var mktTimer=null;
+function mktInSession(){var d=new Date(),w=d.getDay();if(w===0||w===6)return false;var m=d.getHours()*100+d.getMinutes();return (m>=925&&m<=1132)||(m>=1258&&m<=1502);}
+function mktScript(url){
+  return new Promise(function(res){
+    var s=document.createElement('script'); s.src=url; var d=false;
+    s.onload=s.onerror=function(){ if(d)return; d=true; try{s.remove();}catch(e){} res(); };
+    document.head.appendChild(s);
+  });
+}
+function mktQuote(){
+  return mktScript('https://qt.gtimg.cn/q=sh000001&_='+Date.now()).then(function(){
+    var s=window['v_sh000001']; if(!s) return;
+    var p=s.split('~'); if(p.length<35) return;
+    var price=parseFloat(p[3]), pct=parseFloat(p[32]), amt=parseFloat(p[37])/1e4;
+    var c=pct>0.001?'#f05a5a':(pct<-0.001?'#2ecc71':'#8b93a1'), sg=pct>0.001?'+':'';
+    document.getElementById('mktIdx').innerHTML='<b style="font-size:15px;color:'+c+';">上证 '+price.toFixed(2)+'</b> <b style="color:'+c+';">'+sg+pct.toFixed(2)+'%</b> <span style="color:#8b93a1;font-size:11px;">高'+p[33]+' 低'+p[34]+(isFinite(amt)?' 额'+amt.toFixed(0)+'亿':'')+'</span>';
+  });
+}
+function mktFlow(){
+  window.mktFlowCb=function(j){
+    try{
+      var d=j.data.diff[0], v=(+d.f62)/1e8, p=+d.f184;
+      var c=v>0?'#f05a5a':(v<0?'#2ecc71':'#8b93a1');
+      document.getElementById('mktFlow').innerHTML='主力净流入 <b style="color:'+c+';">'+(v>0?'+':'')+v.toFixed(1)+'亿</b> <span style="font-size:11px;color:#8b93a1;">('+(p>0?'+':'')+p.toFixed(2)+'%)</span>';
+    }catch(e){}
+  };
+  return mktScript('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001&fields=f2,f3,f62,f184&cb=mktFlowCb&_='+Date.now());
+}
+function mktKdjCalc(rows){
+  var K=50,D=50,arr=[];
+  for(var i=0;i<rows.length;i++){
+    var s=Math.max(0,i-8), hn=-1e9, ln=1e9, j;
+    for(j=s;j<=i;j++){ var h=+rows[j].high, l=+rows[j].low; if(h>hn)hn=h; if(l<ln)ln=l; }
+    var rsv = hn===ln ? 50 : (+rows[i].close-ln)/(hn-ln)*100;
+    K=K*2/3+rsv/3; D=D*2/3+K/3;
+    arr.push({k:K,d:D});
+  }
+  return arr;
+}
+function mktKdjTxt(a){
+  if(!a||a.length<2) return '--';
+  var x=a[a.length-1], y=a[a.length-2];
+  var tag=x.k<=20?' 低位':(x.k>=80?' 高位':'');
+  var dir=x.k>y.k+0.05?'↑':(x.k<y.k-0.05?'↓':'→');
+  var cr=(y.k<=y.d&&x.k>x.d)?' 金叉':((y.k>=y.d&&x.k<x.d)?' 死叉':'');
+  var c=x.k>x.d?'#f05a5a':'#2ecc71';
+  return '<span style="color:#8b93a1;">K</span> <b style="color:'+c+';">'+x.k.toFixed(1)+'</b> <span style="color:#8b93a1;">D</span> '+x.d.toFixed(1)+' '+dir+tag+cr;
+}
+function mktKdjOne(sc){
+  var nm='__mk'+sc;
+  var url='https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20'+nm+'=/CN_MarketDataService.getKLineData?symbol=sh000001&scale='+sc+'&ma=no&datalen=120&_='+Date.now();
+  return mktScript(url).then(function(){
+    var rows=window[nm];
+    if(!rows||!rows.length) return;
+    var a=mktKdjCalc(rows), el=document.getElementById('mkK'+sc);
+    if(el) el.innerHTML=(sc==240?'日K ':sc+'分 ')+mktKdjTxt(a);
+    if(sc===5) mktSpark(rows);
+  });
+}
+function mktSpark(rows){
+  try{
+    var day=rows[rows.length-1].day.slice(0,10), pts=[], i;
+    for(i=0;i<rows.length;i++) if(rows[i].day.slice(0,10)===day) pts.push(+rows[i].close);
+    if(pts.length<2) return;
+    var mn=Math.min.apply(null,pts), mx=Math.max.apply(null,pts), rng=(mx-mn)||1, xy=[];
+    for(i=0;i<pts.length;i++){ var x=i/(pts.length-1)*160, y=28-(pts[i]-mn)/rng*24; xy.push(x.toFixed(1)+','+y.toFixed(1)); }
+    var col=pts[pts.length-1]>=pts[0]?'#f05a5a':'#2ecc71';
+    document.getElementById('mktSpark').innerHTML='<polyline fill="none" stroke="'+col+'" stroke-width="1.5" points="'+xy.join(' ')+'"/>';
+  }catch(e){}
+}
+function mktRefresh(){
+  try{ mktQuote(); mktFlow(); [240,60,30,15,5].forEach(function(sc){ mktKdjOne(sc); }); }catch(e){}
+  var d=new Date(), pad=function(n){ return ('0'+n).slice(-2); };
+  var st=document.getElementById('mktStamp'); if(st) st.textContent='更新 '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  clearTimeout(mktTimer);
+  mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);
+}
+setTimeout(mktRefresh, 300);
+
+/* 到位/金叉筛选Tab: 点击只看对应卡片 */
+function fset(f, btn){
+  document.querySelectorAll('.fbtn').forEach(function(b){ b.classList.remove('on'); });
+  if(btn) btn.classList.add('on');
+  document.querySelectorAll('#cards .card').forEach(function(c){
+    c.style.display = (f === 'all' || c.getAttribute('data-' + f) === '1') ? '' : 'none';
+  });
+  document.querySelectorAll('#tk tbody tr').forEach(function(tr){
+    tr.style.display = (f === 'all' || tr.getAttribute('data-' + f) === '1') ? '' : 'none';
+  });
+}
+</script>
+</body></html>""" \
+        .replace('__LAST__', last).replace('__WK__', wk) \
+        .replace('__N__', str(n)).replace('__NS__', str(nst)).replace('__NA__', str(narr)) \
+        .replace('__NU__', str(nup)) \
+        .replace('__N30__', str(n30)).replace('__N60__', str(n60)).replace('__N15__', str(n15)) \
+        .replace('__N5__', str(n5)).replace('__NX30__', str(nx30)) \
+        .replace('__CARDS__', ''.join(cards)).replace('__TROWS__', ''.join(trows))
+    open(os.path.join(STK, 'watchlist_tracker.html'), 'w', encoding='utf-8').write(html)
+    open(os.path.join(STK, 'index.html'), 'w', encoding='utf-8').write(html)
+    print('看板已生成 watchlist_tracker.html (%d 只卡片)' % len(cards))
+
+
+
 if __name__ == '__main__':
     if '--update' in sys.argv:
         fetch_update()
-    out = build(days=20)
-    to_html(out)
+    out = build_scan()
+    to_html_scan(out)

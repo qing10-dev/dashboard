@@ -1,104 +1,20 @@
-<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>急跌候选池·决策看板</title>
+<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>急跌候选池看板</title>
 <style>
 body{font-family:-apple-system,'PingFang SC',sans-serif;margin:16px 20px;color:#2c3e50;font-size:13px;background:#f4f6f7;}
-h2{margin:6px 0 10px;} h3{margin:24px 0 8px;scroll-margin-top:calc(var(--hd,76px) + 8px);}
-.headbar{position:sticky;top:0;z-index:98;margin:8px 0 6px;}
-.nav{background:#2c3e50;border-radius:8px;padding:7px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;box-shadow:0 1px 4px rgba(0,0,0,.15);margin-top:6px;}
-.nav b{color:#fff;font-size:13px;}
-.zbtn{border:1px solid #5d6d7e;background:#34495e;border-radius:14px;padding:4px 14px;cursor:pointer;font-size:13px;color:#fff;}
-.zbtn.on{background:#fff;color:#2c3e50;font-weight:600;border-color:#fff;}
-.zbtn.hot{border-color:#e67e22;}
-.zbtn.hot.on{background:#e67e22;color:#fff;border-color:#e67e22;}
-.zwrap{display:inline-flex;align-items:center;gap:2px;position:relative;}
-.zfbtn{border:1px solid #5d6d7e;background:#34495e;border-radius:12px;padding:4px 8px;cursor:pointer;font-size:11px;color:#d6dbdf;}
-.zfbtn.act{background:#e67e22;border-color:#e67e22;color:#fff;}
-.zmenu{display:none;position:absolute;top:calc(100% + 4px);left:0;background:#fff;border:1px solid #aab7b8;border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.18);padding:6px;z-index:99;white-space:nowrap;}
-.zmenu.open{display:flex;flex-direction:column;gap:4px;}
-.zmenu button{border:none;background:#f4f6f7;border-radius:10px;padding:4px 14px;font-size:12px;text-align:left;cursor:pointer;color:#2c3e50;}
-.zmenu button:hover{background:#d6eaf8;}
-.zmenu button.on{background:#2c3e50;color:#fff;}
-th.fth .cfbtn{border:none;background:rgba(255,255,255,.18);color:#fff;border-radius:3px;padding:0 5px;margin-left:4px;font-size:10px;cursor:pointer;font-weight:400;}
-th.fth .cfbtn:hover{background:rgba(255,255,255,.35);}
-th.fth .cfbtn.act{background:#e67e22;color:#fff;}
-.cmenu{position:fixed;z-index:120;background:#fff;border:1px solid #aab7b8;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.2);padding:6px;display:flex;flex-direction:column;gap:3px;max-height:55vh;overflow:auto;min-width:140px;}
-.cmenu button{border:none;background:#f4f6f7;border-radius:8px;padding:4px 14px;font-size:12px;text-align:left;cursor:pointer;color:#2c3e50;white-space:nowrap;}
-.cmenu button:hover{background:#d6eaf8;}
-.cmenu input{border:1px solid #aab7b8;border-radius:5px;padding:3px 6px;font-size:12px;width:62px;}
-.cmenu .crange{display:flex;align-items:center;gap:4px;padding:2px 4px;color:#2c3e50;font-size:12px;}
-.cmenu .crange .csub{width:120px;flex:1;}
-.cmenu .cbtns{display:flex;gap:4px;}
-.cmenu .cbtns button{flex:1;text-align:center;}
-.cmenu .clist{display:flex;flex-direction:column;gap:3px;}
-.cmenu .copt.on{background:#d6eaf8;font-weight:600;}
-.cmenu .cok{background:#2c3e50;color:#fff;}
-.nav .tip{color:#aab7b8;font-size:12px;margin-left:auto;}
-.zone{margin-bottom:8px;}
-.cards{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0 4px;}
-.card{background:#fff;border-radius:8px;padding:10px 18px;box-shadow:0 1px 4px rgba(0,0,0,.08);min-width:170px;}
-.cnum{font-size:26px;font-weight:800;line-height:1.2;}
-.clabel{font-weight:600;margin-top:2px;}
-.csub{color:#7f8c8d;font-size:12px;margin-top:2px;}
-table{border-collapse:collapse;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:6px;}
-td,th{border:1px solid #d5dbdb;text-align:center;}
-th{padding:5px 8px;background:#2c3e50;color:#fff;white-space:nowrap;position:sticky;top:var(--hd,76px);}
-tbody tr:hover{background:#ebf5fb !important;}
-.note{background:#fef9e7;border:1px solid #f7dc6f;padding:10px 14px;border-radius:6px;margin:8px 0;line-height:1.8;max-width:1000px;}
-.sec{color:#fff;padding:4px 10px;border-radius:4px;display:inline-block;}
-details{margin:4px 0 14px;} summary{cursor:pointer;color:#2e86c1;font-size:13px;}
-.chip{display:inline-block;border-radius:4px;padding:1px 5px;margin:0 2px;font-size:11px;font-weight:600;}
-.chip.big{background:#c0392b;color:#fff;} .chip.up{background:#fadbd8;color:#922b21;}
-.chip.dn{background:#d5f5e3;color:#186a3b;} .chip.flat{background:#eaeded;color:#566573;}
-.chip.na{background:#f4f6f7;color:#bdc3c7;font-weight:400;}
-.fbar{display:flex;gap:8px;align-items:center;margin:6px 0 12px;flex-wrap:wrap;}
-button{border:1px solid #aab7b8;background:#fff;border-radius:15px;padding:4px 14px;cursor:pointer;font-size:13px;color:#2c3e50;}
-button.on{background:#2c3e50;color:#fff;border-color:#2c3e50;}
-input#q{border:1px solid #aab7b8;border-radius:15px;padding:5px 14px;font-size:13px;width:200px;outline:none;}
-.livebar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#0e6251;color:#fff;border-radius:8px;padding:6px 14px;font-size:13px;box-shadow:0 1px 5px rgba(0,0,0,.2);}
-.livebar b{color:#fff;}
-.livebar .dot{width:9px;height:9px;border-radius:50%;background:#2ecc71;display:inline-block;animation:pl 1.6s infinite;}
-.livebar .dot.off{background:#f39c12;animation:none;}
-@keyframes pl{0%{opacity:1}50%{opacity:.25}100%{opacity:1}}
-.livebar button{border:1px solid #7fb3a8;background:#148f77;color:#fff;border-radius:12px;padding:2px 12px;font-size:12px;cursor:pointer;}
-.livebar .lvnote{color:#a2d9ce;font-size:12px;margin-left:auto;}
-.brk{background:#fdedec;color:#c0392b;font-size:11px;border-radius:3px;padding:0 4px;font-weight:700;}
-.nowtag{display:inline-block;font-size:10px;color:#0e6251;background:#d1f2eb;border-radius:3px;padding:0 3px;font-weight:700;margin-left:2px;}
-tr.brkrow{background:#fff2f0 !important;}
-.tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;}
-@media (min-width:821px){.tw{overflow-x:visible;}}
-@media (max-width:820px){
-  body{padding:8px 8px 40px;}
-  h2{font-size:16px;line-height:1.4;}
-  h2 small{display:block;font-size:11px;margin-top:2px;}
-  h3{font-size:13px;margin:14px 0 6px;}
-  .sec{padding:3px 7px;font-size:12px;}
-  .headbar{margin:4px 0 2px;}
-  .livebar{font-size:12px;gap:6px;padding:6px 10px;}
-  .livebar .lvnote{display:none;}
-  .nav{font-size:12px;gap:6px;padding:6px 8px;}
-  .nav .tip{display:none;}
-  .zbtn{padding:4px 10px;font-size:12px;}
-  .zfbtn{padding:3px 6px;font-size:11px;}
-  .zmenu{max-height:55vh;overflow:auto;}
-  .cards{gap:6px;}
-  .card{min-width:0;flex:1 1 45%;padding:7px 10px;}
-  .cnum{font-size:20px;} .clabel{font-size:12px;} .csub{font-size:10px;}
-  .note{font-size:12px;line-height:1.65;padding:8px 10px;}
-  .fbar{gap:5px;}
-  .fbtn,button{font-size:12px;padding:3px 10px;}
-  input#q{width:130px;font-size:12px;}
-  table{margin-bottom:8px;}
-  th,td{font-size:11px;padding:3px 5px;}
-  th{position:static;}
-  .chip{font-size:10px;padding:1px 4px;margin:0 1px;}
-  .lq,.lv-close,.lv-vs{font-size:11px;}
-}
-.mktbar{background:#fff;border-radius:8px;padding:8px 12px;margin:6px 0 6px;box-shadow:0 1px 4px rgba(0,0,0,.08);font-size:12px;}
+h1{font-size:18px;margin:4px 0 10px;font-weight:600;}
+.mktbar{background:#fff;border-radius:8px;padding:10px 12px;margin:6px 0 12px;box-shadow:0 1px 4px rgba(0,0,0,.08);font-size:12px;}
 .mkrow{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
-.mkrow+.mkrow{margin-top:5px;padding-top:5px;border-top:1px dashed #e5e8e8;}
+.mkrow+.mkrow{margin-top:6px;padding-top:6px;border-top:1px dashed #e5e8e8;}
 .mktag{font-weight:700;color:#1a5276;background:#eaf2f8;border-radius:4px;padding:1px 6px;white-space:nowrap;}
 .mkk{white-space:nowrap;background:#f4f6f7;border-radius:4px;padding:2px 8px;}
+.cond{color:#7f8c8d;font-size:12px;margin:0 0 8px;}
+.wrap{overflow-x:auto;background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);}
+table{border-collapse:collapse;width:100%;font-size:13px;}
+th{background:#2c3e50;color:#fff;padding:6px 8px;text-align:left;white-space:nowrap;font-weight:500;}
+td{padding:5px 8px;border-bottom:1px solid #eef1f2;white-space:nowrap;}
+tbody tr:hover{background:#f8fbfd;}
 </style></head><body>
-<h2>急跌候选池 · 决策看板 <small style="color:#7f8c8d;font-size:13px;">数据截止 2026-12-25（周五）</small></h2>
+<h1>急跌候选池 · 数据截止 2026-12-25（周五）</h1>
 <div class="mktbar" id="mktbar">
 <div class="mkrow">
 <span class="mktag">大盘实时</span>
@@ -114,298 +30,14 @@ tr.brkrow{background:#fff2f0 !important;}
 <span class="mkk" id="mkK5">5分 --</span>
 </div>
 </div>
-<div class="cards"><div class="card" style="border-top:3px solid #1a5276;"><div class="cnum" style="color:#1a5276;">12</div><div class="clabel">明日盯盘(急跌入池)</div><div class="csub">4★ 0 只 · 3★ 2 只</div></div><div class="card" style="border-top:3px solid #d35400;"><div class="cnum" style="color:#d35400;">6</div><div class="clabel">近两个确认日信号</div><div class="csub">顶格2/强确认1/确认3/排雷0</div></div><div class="card" style="border-top:3px solid #c0392b;"><div class="cnum" style="color:#c0392b;">89%</div><div class="clabel">顶格+强确认 兑现率</div><div class="csub">表内验证 n=9</div></div><div class="card" style="border-top:3px solid #b8860b;"><div class="cnum" style="color:#b8860b;">60%</div><div class="clabel">全部确认信号 兑现率</div><div class="csub">表内验证 n=20</div></div></div>
-<div class="headbar" id="headbar">
-<div class="livebar" id="livebar">
-<span class="dot" id="lvdot"></span>
-<b>实时行情</b>
-<span id="lvmsg">启动中…</span>
-<span style="color:#a2d9ce;">|</span>
-<span>①区破预警线 <b id="lvbrk1" style="color:#ff7675;">–</b> 只</span>
-<span style="color:#a2d9ce;">|</span>
-<span>②区破线 <b id="lvbrk2" style="color:#ff7675;">–</b> 只</span>
-<button id="lvbtn" onclick="lvToggle()">暂停</button>
-<span class="lvnote">价格/涨跌幅/当日最低 = 腾讯实时 · 每20秒(休市120秒)</span>
-</div>
-<div class="nav">
-<b>导航:</b>
-<button class="zbtn on" onclick="zone('all',this)">全部</button>
-<span class="zwrap"><button class="zbtn" onclick="zone('1',this)">① 明日盯盘</button><button class="zfbtn" onclick="zfToggle(1,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="1"><button class="on" onclick="zfSet(1,'all',this)">全部</button><button onclick="zfSet(1,'star',this)">3★以上</button><button onclick="zfSet(1,'px',this)">偏洗盘</button><button onclick="zfSet(1,'偏出货',this)">偏出货</button><button onclick="zfSet(1,'中性',this)">中性</button><button onclick="zfSet(1,'待确认',this)">待确认</button></span></span>
-<span class="zwrap"><button class="zbtn hot" onclick="zone('2',this)">② 今日信号 ★重点</button><button class="zfbtn" onclick="zfToggle(2,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="2"><button class="on" onclick="zfSet(2,'all',this)">全部</button><button onclick="zfSet(2,'顶格',this)">顶格(89%)</button><button onclick="zfSet(2,'强确认',this)">强确认(86%)</button><button onclick="zfSet(2,'确认',this)">确认(74%)</button><button onclick="zfSet(2,'排雷',this)">排雷(43%)</button><button onclick="zfSet(2,'部分确认',this)">部分确认</button><button onclick="zfSet(2,'px',this)">偏洗盘</button></span></span>
-<span class="zwrap"><button class="zbtn" onclick="zone('3',this)">③ 复盘走势</button><button class="zfbtn" onclick="zfToggle(3,this,event)" title="本区筛选">▾</button><span class="zmenu" data-zk="3"><button class="on" onclick="zfSet(3,'all',this)">全部</button><button onclick="zfSet(3,'顶格',this)">顶格(89%)</button><button onclick="zfSet(3,'强确认',this)">强确认(86%)</button><button onclick="zfSet(3,'确认',this)">确认(74%)</button><button onclick="zfSet(3,'排雷',this)">排雷(43%)</button><button onclick="zfSet(3,'部分确认',this)">部分确认</button></span></span>
-<span class="tip">点一下只看该区 · 每项旁「▾」筛本区</span>
-</div>
-</div>
-<div class="fbar">
-<b style="color:#7f8c8d;">筛选:</b>
-<button class="fbtn on" onclick="filt('all',this)">全部</button>
-<button class="fbtn" onclick="filt('star',this)">3★以上</button>
-<button class="fbtn" onclick="filt('顶格(89%档)',this)">顶格</button>
-<button class="fbtn" onclick="filt('强确认(86%档)',this)">强确认</button>
-<button class="fbtn" onclick="filt('确认(74%档)',this)">确认</button>
-<button class="fbtn" onclick="filt('排雷',this)">排雷</button>
-<button class="fbtn" onclick="filt('px',this)">偏洗盘</button>
-<input id="q" placeholder="搜代码 / 名称…" oninput="apply()">
-<span id="cnt" style="color:#7f8c8d;"></span>
-</div>
-
-<section class="zone" data-z="1">
-<h3 id="sec1"><span class="sec" style="background:#1a5276;">① 明日盯盘 2026-12-25 急跌入池 12 只 → 重点前 12</span></h3>
-<div class="tw"><table style="background:#fdfefe;"><thead><tr><th>D0日期</th><th>代码</th><th>名称</th><th>优先分</th><th>D0收盘</th><th>昨日最低价</th><th>今日最低价</th><th>今日涨幅%</th><th>涨停距今天数</th><th>D0量比</th><th>D0换手%</th><th>D0市值(亿)</th><th>D0性质</th><th>D0_K值</th><th>涨前条件分</th><th>明日MA5参考</th><th>明日量比基准(手)</th><th>信号</th><th style="background:#1e8449;">实时价</th></tr></thead><tbody><tr data-star="3" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002506" data-d0low="1.33" data-name="协鑫集成"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002506</td><td style="padding:3px 7px;white-space:nowrap;">协鑫集成</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">3★</b></td><td style="padding:3px 7px;white-space:nowrap;">1.33</td><td style="padding:3px 7px;white-space:nowrap;">1.43</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1.33</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-8.9</td><td style="padding:3px 7px;white-space:nowrap;">4</td><td style="padding:3px 7px;white-space:nowrap;">1.03</td><td style="padding:3px 7px;white-space:nowrap;">5.71</td><td style="padding:3px 7px;white-space:nowrap;">77.7</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">9.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">1.44</td><td style="padding:3px 7px;white-space:nowrap;">3802385.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="3" data-sig="待确认(D1未到)" data-px="偏洗盘" data-code="sz002870" data-d0low="33.89" data-name="香山股份"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002870</td><td style="padding:3px 7px;white-space:nowrap;">香山股份</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">3★</b></td><td style="padding:3px 7px;white-space:nowrap;">33.89</td><td style="padding:3px 7px;white-space:nowrap;">34.1</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">33.89</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-10.0</td><td style="padding:3px 7px;white-space:nowrap;">1</td><td style="padding:3px 7px;white-space:nowrap;">1.37</td><td style="padding:3px 7px;white-space:nowrap;">5.0</td><td style="padding:3px 7px;white-space:nowrap;">44.0</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;background:#eafaf1;border-radius:3px;padding:1px 5px;font-weight:700;font-size:11px;">● 偏洗盘</span></td><td style="padding:3px 7px;white-space:nowrap;">28.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">⛔跌停</b></td><td style="padding:3px 7px;white-space:nowrap;">35.57</td><td style="padding:3px 7px;white-space:nowrap;">43438.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="2" data-sig="待确认(D1未到)" data-px="中性" data-code="sz000908" data-d0low="4.70" data-name="石药景峰"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz000908</td><td style="padding:3px 7px;white-space:nowrap;">石药景峰</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">2★</b></td><td style="padding:3px 7px;white-space:nowrap;">4.72</td><td style="padding:3px 7px;white-space:nowrap;">4.81</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">4.7</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-7.8</td><td style="padding:3px 7px;white-space:nowrap;">3</td><td style="padding:3px 7px;white-space:nowrap;">1.13</td><td style="padding:3px 7px;white-space:nowrap;">3.89</td><td style="padding:3px 7px;white-space:nowrap;">41.5</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">55.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">3/9</span></td><td style="padding:3px 7px;white-space:nowrap;">4.98</td><td style="padding:3px 7px;white-space:nowrap;">350648.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sh600114" data-d0low="21.93" data-name="东睦股份"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sh600114</td><td style="padding:3px 7px;white-space:nowrap;">东睦股份</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">22.07</td><td style="padding:3px 7px;white-space:nowrap;">20.89</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">21.93</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;">-4.4</td><td style="padding:3px 7px;white-space:nowrap;">1</td><td style="padding:3px 7px;white-space:nowrap;">1.13</td><td style="padding:3px 7px;white-space:nowrap;">4.91</td><td style="padding:3px 7px;white-space:nowrap;">137.3</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">47.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">22.13</td><td style="padding:3px 7px;white-space:nowrap;">256374.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sh600246" data-d0low="7.46" data-name="万通发展"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sh600246</td><td style="padding:3px 7px;white-space:nowrap;">万通发展</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">7.48</td><td style="padding:3px 7px;white-space:nowrap;">7.72</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">7.46</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.6</td><td style="padding:3px 7px;white-space:nowrap;">19</td><td style="padding:3px 7px;white-space:nowrap;">1.03</td><td style="padding:3px 7px;white-space:nowrap;">5.12</td><td style="padding:3px 7px;white-space:nowrap;">141.4</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">7.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">7.8</td><td style="padding:3px 7px;white-space:nowrap;">979502.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sh600605" data-d0low="21.61" data-name="汇通能源"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sh600605</td><td style="padding:3px 7px;white-space:nowrap;">汇通能源</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">21.88</td><td style="padding:3px 7px;white-space:nowrap;">21.75</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">21.61</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.1</td><td style="padding:3px 7px;white-space:nowrap;">17</td><td style="padding:3px 7px;white-space:nowrap;">1.53</td><td style="padding:3px 7px;white-space:nowrap;">3.04</td><td style="padding:3px 7px;white-space:nowrap;">45.1</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">42.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">22.29</td><td style="padding:3px 7px;white-space:nowrap;">47364.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="偏洗盘" data-code="sz000628" data-d0low="43.08" data-name="高新发展"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz000628</td><td style="padding:3px 7px;white-space:nowrap;">高新发展</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">43.58</td><td style="padding:3px 7px;white-space:nowrap;">41.09</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">43.08</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;">-4.0</td><td style="padding:3px 7px;white-space:nowrap;">1</td><td style="padding:3px 7px;white-space:nowrap;">1.46</td><td style="padding:3px 7px;white-space:nowrap;">8.24</td><td style="padding:3px 7px;white-space:nowrap;">83.8</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;background:#eafaf1;border-radius:3px;padding:1px 5px;font-weight:700;font-size:11px;">● 偏洗盘</span></td><td style="padding:3px 7px;white-space:nowrap;">25.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">43.15</td><td style="padding:3px 7px;white-space:nowrap;">118328.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002173" data-d0low="14.16" data-name="创新医疗"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002173</td><td style="padding:3px 7px;white-space:nowrap;">创新医疗</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">14.29</td><td style="padding:3px 7px;white-space:nowrap;">14.54</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">14.16</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.3</td><td style="padding:3px 7px;white-space:nowrap;">14</td><td style="padding:3px 7px;white-space:nowrap;">1.14</td><td style="padding:3px 7px;white-space:nowrap;">6.81</td><td style="padding:3px 7px;white-space:nowrap;">60.1</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">24.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">14.76</td><td style="padding:3px 7px;white-space:nowrap;">254243.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002792" data-d0low="18.75" data-name="通宇通讯"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002792</td><td style="padding:3px 7px;white-space:nowrap;">通宇通讯</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">18.85</td><td style="padding:3px 7px;white-space:nowrap;">20.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">18.75</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.7</td><td style="padding:3px 7px;white-space:nowrap;">17</td><td style="padding:3px 7px;white-space:nowrap;">1.07</td><td style="padding:3px 7px;white-space:nowrap;">4.55</td><td style="padding:3px 7px;white-space:nowrap;">64.0</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">9.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">20.24</td><td style="padding:3px 7px;white-space:nowrap;">147220.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002975" data-d0low="62.28" data-name="博杰股份"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002975</td><td style="padding:3px 7px;white-space:nowrap;">博杰股份</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">1★</b></td><td style="padding:3px 7px;white-space:nowrap;">62.51</td><td style="padding:3px 7px;white-space:nowrap;">64.67</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">62.28</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.2</td><td style="padding:3px 7px;white-space:nowrap;">19</td><td style="padding:3px 7px;white-space:nowrap;">1.03</td><td style="padding:3px 7px;white-space:nowrap;">4.25</td><td style="padding:3px 7px;white-space:nowrap;">86.4</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">16.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">65.89</td><td style="padding:3px 7px;white-space:nowrap;">58434.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="0" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002965" data-d0low="20.81" data-name="祥鑫科技"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002965</td><td style="padding:3px 7px;white-space:nowrap;">祥鑫科技</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">0★</b></td><td style="padding:3px 7px;white-space:nowrap;">20.81</td><td style="padding:3px 7px;white-space:nowrap;">21.1</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">20.81</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;">-5.8</td><td style="padding:3px 7px;white-space:nowrap;">20</td><td style="padding:3px 7px;white-space:nowrap;">1.16</td><td style="padding:3px 7px;white-space:nowrap;">4.13</td><td style="padding:3px 7px;white-space:nowrap;">49.5</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">51.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td style="padding:3px 7px;white-space:nowrap;">21.37</td><td style="padding:3px 7px;white-space:nowrap;">89260.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="0" data-sig="待确认(D1未到)" data-px="中性" data-code="sz002971" data-d0low="28.30" data-name="和远气体"><td style="padding:3px 7px;white-space:nowrap;">2026-12-25</td><td style="padding:3px 7px;white-space:nowrap;">sz002971</td><td style="padding:3px 7px;white-space:nowrap;">和远气体</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">0★</b></td><td style="padding:3px 7px;white-space:nowrap;">28.36</td><td style="padding:3px 7px;white-space:nowrap;">29.71</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">28.3</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;">-5.7</td><td style="padding:3px 7px;white-space:nowrap;">16</td><td style="padding:3px 7px;white-space:nowrap;">1.03</td><td style="padding:3px 7px;white-space:nowrap;">3.07</td><td style="padding:3px 7px;white-space:nowrap;">45.7</td><td class="d0px" style="padding:3px 7px;white-space:nowrap;"><span style="color:#7f8c8d;font-size:11px;">中性</span></td><td style="padding:3px 7px;white-space:nowrap;">14.0</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">4/9</span></td><td style="padding:3px 7px;white-space:nowrap;">30.01</td><td style="padding:3px 7px;white-space:nowrap;">48041.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">待确认(D1未到)</b></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr></tbody></table></div>
-<details><summary>其余 0 只（按优先分已排好，展开查看）</summary></details>
-</section>
-
-<section class="zone" data-z="2">
-<h3 id="sec2"><span class="sec" style="background:#b8860b;">② 今日信号：最近两个核对日的确认结果（6 只）—— 四项逐项打勾在这看</span></h3>
-<div class="tw"><table style="background:#fdfefe;"><thead><tr><th>D0日期</th><th>代码</th><th>名称</th><th>信号</th><th>核对日</th><th>D0最低价</th><th>今日收盘(现)</th><th>vs预警线</th><th>①站回D0低</th><th>②阳线</th><th>③站回MA5</th><th>④量比≥1</th><th>核对量比</th><th>核对日涨幅%</th><th>核对日收盘位置</th><th>K位置60日</th><th>涨前条件分</th><th style="background:#1e8449;">实时价</th></tr></thead><tbody><tr data-star="3" data-sig="确认(74%档)" data-px="偏洗盘" data-code="sh605118" data-d0low="26.61" data-d1date="20261224" data-name="力鼎光电"><td style="padding:3px 7px;white-space:nowrap;">2026-12-23</td><td style="padding:3px 7px;white-space:nowrap;">sh605118</td><td style="padding:3px 7px;white-space:nowrap;">力鼎光电</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-24</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">26.61</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">28.13</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+5.7%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">1.51</td><td style="padding:3px 7px;color:#c0392b;">+3.2</td><td style="padding:3px 7px;white-space:nowrap;">0.72</td><td style="padding:3px 7px;white-space:nowrap;">36%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">1/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="0" data-sig="强确认(86%档)" data-px="中性" data-code="sh600120" data-d0low="4.36" data-d1date="20261225" data-name="浙江东方"><td style="padding:3px 7px;white-space:nowrap;">2026-12-22</td><td style="padding:3px 7px;white-space:nowrap;">sh600120</td><td style="padding:3px 7px;white-space:nowrap;">浙江东方</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#d35400;">强确认(86%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D3·12-25</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">4.36</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">4.77</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+9.4%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">2.86</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+9.9</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;white-space:nowrap;">46%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">3/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="确认(74%档)" data-px="中性" data-code="sh601595" data-d0low="28.86" data-d1date="20261224" data-name="上海电影"><td style="padding:3px 7px;white-space:nowrap;">2026-12-22</td><td style="padding:3px 7px;white-space:nowrap;">sh601595</td><td style="padding:3px 7px;white-space:nowrap;">上海电影</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D2·12-24</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">28.86</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">28.99</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+0.5%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">1.16</td><td style="padding:3px 7px;color:#c0392b;">+2.4</td><td style="padding:3px 7px;white-space:nowrap;">0.46</td><td style="padding:3px 7px;white-space:nowrap;">27%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">2/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="确认(74%档)" data-px="中性" data-code="sh603286" data-d0low="56.60" data-d1date="20261224" data-name="日盈电子"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh603286</td><td style="padding:3px 7px;white-space:nowrap;">日盈电子</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">56.6</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">59.1</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+4.4%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">1.07</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+6.9</td><td style="padding:3px 7px;white-space:nowrap;">0.72</td><td style="padding:3px 7px;white-space:nowrap;">73%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">1/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="顶格(89%档)" data-px="中性" data-code="sh603955" data-d0low="28.68" data-d1date="20261224" data-name="大千生态"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh603955</td><td style="padding:3px 7px;white-space:nowrap;">大千生态</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">顶格(89%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">28.68</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">33.39</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+16.4%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">1.47</td><td style="padding:3px 7px;color:#c0392b;">+4.8</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">0.77 ↑</b></td><td style="padding:3px 7px;white-space:nowrap;">47%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">1/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr><tr data-star="1" data-sig="顶格(89%档)" data-px="中性" data-code="sh605288" data-d0low="60.88" data-d1date="20261224" data-name="凯迪股份"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh605288</td><td style="padding:3px 7px;white-space:nowrap;">凯迪股份</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">顶格(89%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">60.88</b></td><td class="lv-close" style="padding:3px 7px;white-space:nowrap;">66.45</td><td class="lv-vs" style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">+9.1%</b></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#1e8449;font-weight:700;">●</span></td><td style="padding:3px 7px;white-space:nowrap;">1.06</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;white-space:nowrap;">40%</td><td class="pc" style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">1/9</span></td><td class="lq" style="padding:3px 7px;white-space:nowrap;color:#95a5a6;">…</td></tr></tbody></table></div>
-</section>
-
-<section class="zone" data-z="3">
-<h3 id="sec3"><span class="sec" style="background:#7f8c8d;">③ 复盘：确认后逐日走势（最近10个急跌日）—— D2~D5信息在这看</span></h3>
-<div class="tw"><table style="background:#fdfefe;"><thead><tr><th>D0日期</th><th>代码</th><th>名称</th><th>信号</th><th>核对日</th><th>核对日涨幅%</th><th>核对日收盘位置</th><th>D2涨幅%</th><th>D3涨幅%</th><th>D4涨幅%</th><th>D5涨幅%</th><th>确认后逐日</th><th>验证_后续大涨</th></tr></thead><tbody><tr data-star="3" data-sig="确认(74%档)" data-px="偏洗盘"><td style="padding:3px 7px;white-space:nowrap;">2026-12-23</td><td style="padding:3px 7px;white-space:nowrap;">sh605118</td><td style="padding:3px 7px;white-space:nowrap;">力鼎光电</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-24</b></td><td style="padding:3px 7px;color:#c0392b;">+3.2</td><td style="padding:3px 7px;white-space:nowrap;">0.72</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip na">D2</span><span class="chip na">D3</span><span class="chip na">D4</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">未出现大涨</span></td></tr><tr data-star="0" data-sig="强确认(86%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-22</td><td style="padding:3px 7px;white-space:nowrap;">sh600120</td><td style="padding:3px 7px;white-space:nowrap;">浙江东方</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#d35400;">强确认(86%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D3·12-25</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+9.9</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;color:#c0392b;">+1.4</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+9.9</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip up">D2 +1.4</span><span class="chip big">D3 +9.9</span><span class="chip na">D4</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第2天≥6%</b></td></tr><tr data-star="1" data-sig="确认(74%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-22</td><td style="padding:3px 7px;white-space:nowrap;">sh601595</td><td style="padding:3px 7px;white-space:nowrap;">上海电影</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D2·12-24</b></td><td style="padding:3px 7px;color:#c0392b;">+2.4</td><td style="padding:3px 7px;white-space:nowrap;">0.46</td><td style="padding:3px 7px;color:#c0392b;">+2.4</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip up">D2 +2.4</span><span class="chip na">D3</span><span class="chip na">D4</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">未出现大涨</span></td></tr><tr data-star="1" data-sig="确认(74%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh603286</td><td style="padding:3px 7px;white-space:nowrap;">日盈电子</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+6.9</td><td style="padding:3px 7px;white-space:nowrap;">0.72</td><td style="padding:3px 7px;color:#1e8449;">-1.9</td><td style="padding:3px 7px;color:#1e8449;">-5.1</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+6.9</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -1.9</span><span class="chip dn">D3 -5.1</span><span class="chip big">D4 +6.9</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第3天≥6%</b></td></tr><tr data-star="0" data-sig="确认(74%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sz002655</td><td style="padding:3px 7px;white-space:nowrap;">共达电声</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-21</b></td><td style="padding:3px 7px;color:#c0392b;">+3.6</td><td style="padding:3px 7px;white-space:nowrap;">0.51</td><td style="padding:3px 7px;color:#1e8449;">-4.0</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-9.7</td><td style="padding:3px 7px;color:#c0392b;">+2.6</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-8.0</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -4.0</span><span class="chip dn">D3 -9.7</span><span class="chip up">D4 +2.6</span><span class="chip dn">D5 -8.0</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">未出现大涨</span></td></tr><tr data-star="1" data-sig="顶格(89%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh603626</td><td style="padding:3px 7px;white-space:nowrap;">科森科技</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">顶格(89%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-21</b></td><td style="padding:3px 7px;color:#c0392b;">+5.1</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">0.97 ↑</b></td><td style="padding:3px 7px;color:#1e8449;">-2.4</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-6.5</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -2.4</span><span class="chip dn">D3 -6.5</span><span class="chip big">D4 +10.0</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第3天≥6%</b></td></tr><tr data-star="1" data-sig="顶格(89%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh603955</td><td style="padding:3px 7px;white-space:nowrap;">大千生态</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">顶格(89%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;color:#c0392b;">+4.8</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">0.77 ↑</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+8.9</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-10.0</td><td style="padding:3px 7px;color:#c0392b;">+4.8</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip big">D2 +8.9</span><span class="chip dn">D3 -10.0</span><span class="chip up">D4 +4.8</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">确认日D1当天≥6%</b></td></tr><tr data-star="1" data-sig="顶格(89%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-18</td><td style="padding:3px 7px;white-space:nowrap;">sh605288</td><td style="padding:3px 7px;white-space:nowrap;">凯迪股份</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">顶格(89%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D4·12-24</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;color:#1e8449;">-0.4</td><td style="padding:3px 7px;color:#1e8449;">-4.3</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;color:#bdc3c7;">·</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -0.4</span><span class="chip dn">D3 -4.3</span><span class="chip big">D4 +10.0</span><span class="chip na">D5</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第3天≥6%</b></td></tr><tr data-star="1" data-sig="排雷回避(43%)" data-px="偏洗盘" style="background:#f2f4f4;"><td style="padding:3px 7px;white-space:nowrap;">2026-12-17</td><td style="padding:3px 7px;white-space:nowrap;">sh600375</td><td style="padding:3px 7px;white-space:nowrap;">汉马科技</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#7f8c8d;">排雷回避(43%)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-18</b></td><td style="padding:3px 7px;color:#c0392b;">+1.9</td><td style="padding:3px 7px;white-space:nowrap;">0.53</td><td style="padding:3px 7px;color:#1e8449;">-2.7</td><td style="padding:3px 7px;color:#1e8449;">-5.3</td><td style="padding:3px 7px;color:#1e8449;">-5.0</td><td style="padding:3px 7px;color:#1e8449;">-3.8</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -2.7</span><span class="chip dn">D3 -5.3</span><span class="chip dn">D4 -5.0</span><span class="chip dn">D5 -3.8</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">未出现大涨</span></td></tr><tr data-star="0" data-sig="强确认(86%档)" data-px="中性"><td style="padding:3px 7px;white-space:nowrap;">2026-12-16</td><td style="padding:3px 7px;white-space:nowrap;">sh600567</td><td style="padding:3px 7px;white-space:nowrap;">山鹰国际</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#d35400;">强确认(86%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-17</b></td><td style="padding:3px 7px;color:#c0392b;">+5.6</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">0.82 ↑</b></td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-9.5</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-8.1</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-10.1</td><td style="padding:3px 7px;color:#1e8449;font-weight:700;background:#eef7f0;">-9.9</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -9.5</span><span class="chip dn">D3 -8.1</span><span class="chip dn">D4 -10.1</span><span class="chip dn">D5 -9.9</span></td><td style="padding:3px 7px;white-space:nowrap;"><span style="color:#95a5a6;">未出现大涨</span></td></tr><tr data-star="1" data-sig="确认(74%档)" data-px="偏洗盘"><td style="padding:3px 7px;white-space:nowrap;">2026-12-16</td><td style="padding:3px 7px;white-space:nowrap;">sh605011</td><td style="padding:3px 7px;white-space:nowrap;">杭州热电</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#b8860b;">确认(74%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-17</b></td><td style="padding:3px 7px;color:#c0392b;">+2.6</td><td style="padding:3px 7px;white-space:nowrap;">0.59</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+7.0</td><td style="padding:3px 7px;color:#1e8449;">-4.1</td><td style="padding:3px 7px;color:#1e8449;">-5.7</td><td style="padding:3px 7px;color:#1e8449;">-5.9</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip big">D2 +7.0</span><span class="chip dn">D3 -4.1</span><span class="chip dn">D4 -5.7</span><span class="chip dn">D5 -5.9</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第1天≥6%</b></td></tr><tr data-star="2" data-sig="排雷回避(43%)" data-px="偏洗盘" style="background:#f2f4f4;"><td style="padding:3px 7px;white-space:nowrap;">2026-12-15</td><td style="padding:3px 7px;white-space:nowrap;">sz003039</td><td style="padding:3px 7px;white-space:nowrap;">顺控发展</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#7f8c8d;">排雷回避(43%)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-16</b></td><td style="padding:3px 7px;color:#1e8449;">-0.6</td><td style="padding:3px 7px;white-space:nowrap;">0.16</td><td style="padding:3px 7px;color:#1e8449;">-1.1</td><td style="padding:3px 7px;color:#c0392b;">+1.2</td><td style="padding:3px 7px;color:#c0392b;">+1.0</td><td style="padding:3px 7px;color:#1e8449;">-1.1</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -1.1</span><span class="chip up">D3 +1.2</span><span class="chip up">D4 +1.0</span><span class="chip dn">D5 -1.1</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">D1后第5天≥6%</b></td></tr><tr data-star="2" data-sig="强确认(86%档)" data-px="偏洗盘"><td style="padding:3px 7px;white-space:nowrap;">2026-12-14</td><td style="padding:3px 7px;white-space:nowrap;">sh600658</td><td style="padding:3px 7px;white-space:nowrap;">电子城</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#d35400;">强确认(86%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-15</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;color:#1e8449;">-5.3</td><td style="padding:3px 7px;color:#1e8449;">-0.8</td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+9.9</td><td style="padding:3px 7px;color:#c0392b;">+2.6</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -5.3</span><span class="chip dn">D3 -0.8</span><span class="chip big">D4 +9.9</span><span class="chip up">D5 +2.6</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">确认日D1当天≥6%</b></td></tr><tr data-star="1" data-sig="强确认(86%档)" data-px="偏洗盘"><td style="padding:3px 7px;white-space:nowrap;">2026-12-14</td><td style="padding:3px 7px;white-space:nowrap;">sh603203</td><td style="padding:3px 7px;white-space:nowrap;">快克智能</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#d35400;">强确认(86%档)</b></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1a5276;">D1·12-15</b></td><td style="padding:3px 7px;color:#c0392b;font-weight:700;background:#fdf0ef;">+10.0</td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#1e8449;">1.0 ↑</b></td><td style="padding:3px 7px;color:#1e8449;">-0.9</td><td style="padding:3px 7px;color:#1e8449;">-4.2</td><td style="padding:3px 7px;color:#1e8449;">-0.8</td><td style="padding:3px 7px;color:#c0392b;">+3.4</td><td style="padding:3px 7px;white-space:nowrap;"><span class="chip na">D1</span><span class="chip dn">D2 -0.9</span><span class="chip dn">D3 -4.2</span><span class="chip dn">D4 -0.8</span><span class="chip up">D5 +3.4</span></td><td style="padding:3px 7px;white-space:nowrap;"><b style="color:#c0392b;">确认日D1当天≥6%</b></td></tr></tbody></table></div>
-</section>
-
-<br><i style="color:#7f8c8d;">历史统计口径，含一字板等买不进情形，不构成个人投资建议。</i>
+<p class="cond">筛选条件：00/60开头非ST · 急跌≤-4% · 20日内涨停基因 · 量比&gt;1 · 换手3%~10% · 流通市值40~200亿　｜　最新入池 12 只</p>
+<div class="wrap"><table>
+<thead><tr><th>代码</th><th>名称</th><th>今日涨幅%</th><th>量比</th><th>换手%</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
+<tbody><tr><td>sz002870</td><td>香山股份</td><td style="color:#1e8449;font-weight:700;">-10.0</td><td>1.37</td><td>5.00</td><td>44.0</td><td>34.10</td><td>33.89</td><td>33.89</td></tr><tr><td>sz002506</td><td>协鑫集成</td><td style="color:#1e8449;font-weight:700;">-8.9</td><td>1.03</td><td>5.71</td><td>77.7</td><td>1.43</td><td>1.33</td><td>1.33</td></tr><tr><td>sz000908</td><td>石药景峰</td><td style="color:#1e8449;font-weight:700;">-7.8</td><td>1.13</td><td>3.89</td><td>41.5</td><td>4.81</td><td>4.70</td><td>4.72</td></tr><tr><td>sz002792</td><td>通宇通讯</td><td style="color:#1e8449;font-weight:700;">-6.7</td><td>1.07</td><td>4.55</td><td>64.0</td><td>20.00</td><td>18.75</td><td>18.85</td></tr><tr><td>sh600246</td><td>万通发展</td><td style="color:#1e8449;font-weight:700;">-6.6</td><td>1.03</td><td>5.12</td><td>141.4</td><td>7.72</td><td>7.46</td><td>7.48</td></tr><tr><td>sz002173</td><td>创新医疗</td><td style="color:#1e8449;font-weight:700;">-6.3</td><td>1.14</td><td>6.81</td><td>60.1</td><td>14.54</td><td>14.16</td><td>14.29</td></tr><tr><td>sz002975</td><td>博杰股份</td><td style="color:#1e8449;font-weight:700;">-6.2</td><td>1.03</td><td>4.25</td><td>86.4</td><td>64.67</td><td>62.28</td><td>62.51</td></tr><tr><td>sh600605</td><td>汇通能源</td><td style="color:#1e8449;font-weight:700;">-6.1</td><td>1.53</td><td>3.04</td><td>45.1</td><td>21.75</td><td>21.61</td><td>21.88</td></tr><tr><td>sz002965</td><td>祥鑫科技</td><td style="color:#1e8449;font-weight:700;">-5.8</td><td>1.16</td><td>4.13</td><td>49.5</td><td>21.10</td><td>20.81</td><td>20.81</td></tr><tr><td>sz002971</td><td>和远气体</td><td style="color:#1e8449;font-weight:700;">-5.7</td><td>1.03</td><td>3.07</td><td>45.7</td><td>29.71</td><td>28.30</td><td>28.36</td></tr><tr><td>sh600114</td><td>东睦股份</td><td style="color:#1e8449;font-weight:700;">-4.4</td><td>1.13</td><td>4.91</td><td>137.3</td><td>20.89</td><td>21.93</td><td>22.07</td></tr><tr><td>sz000628</td><td>高新发展</td><td style="color:#1e8449;font-weight:700;">-4.0</td><td>1.46</td><td>8.24</td><td>83.8</td><td>41.09</td><td>43.08</td><td>43.58</td></tr></tbody></table></div>
 <script>
-var cur='all';
-var zfl={1:'all',2:'all',3:'all'};
-function fm(f,tr){
-  var s=tr.dataset.sig||'';
-  if(f=='star')return +tr.dataset.star>=3;
-  if(f=='px')return tr.dataset.px==='偏洗盘';
-  if(f=='偏出货'||f=='中性')return tr.dataset.px===f;
-  if(f=='确认')return s.indexOf('确认(74')>=0;
-  if(f=='部分确认')return s.indexOf('部分确认')>=0;
-  if(f=='待确认')return s.indexOf('待确认')>=0;
-  if(f=='排雷')return s.indexOf('排雷')>=0;
-  return s.indexOf(f)>=0;
-}
-function zfToggle(k,btn,ev){
-  ev.stopPropagation();
-  document.querySelectorAll('.zmenu').forEach(function(m){if(m.dataset.zk!==String(k))m.classList.remove('open')});
-  btn.closest('.zwrap').querySelector('.zmenu').classList.toggle('open');
-}
-function zfSet(k,f,ob){
-  zfl[k]=f;
-  var w=ob.closest('.zwrap');
-  w.querySelectorAll('.zmenu button').forEach(function(b){b.classList.remove('on')});
-  ob.classList.add('on');
-  var zfb=w.querySelector('.zfbtn');
-  zfb.classList.toggle('act',f!=='all');
-  zfb.textContent=(f==='all')?'▾':'▾ '+ob.textContent;
-  w.querySelector('.zmenu').classList.remove('open');
-  apply();
-}
-document.addEventListener('click',function(e){
-  if(!e.target.closest('.zwrap'))document.querySelectorAll('.zmenu').forEach(function(m){m.classList.remove('open')});
-});
-function zone(z,btn){
-  document.querySelectorAll('.zbtn').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');
-  document.querySelectorAll('.zone').forEach(function(s){s.style.display=(z=='all'||s.dataset.z==z)?'':'none';});
-  if(z!='all'){window.scrollTo(0,0);}else{document.getElementById('sec1').scrollIntoView();}
-}
-function filt(s,btn){cur=s;document.querySelectorAll('.fbtn').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');apply();}
-function apply(){
-  var q=document.getElementById('q').value.trim().toUpperCase();var n=0;
-  document.querySelectorAll('tbody tr[data-star]').forEach(function(tr){
-    var sec=tr.closest('section.zone');var zf=sec?(zfl[sec.dataset.z]||'all'):'all';
-    var ok=(cur=='all'||fm(cur,tr))&&(zf=='all'||fm(zf,tr));
-    if(ok){var tb=tr.closest('table'),tf=tb&&tb._filters;
-      if(tf)for(var k in tf){var td=tr.cells[k];if(!td){ok=false;break;}
-        var f=tf[k],txt=td.textContent.trim();
-        if(f.t=='v'){if(txt!==f.v){ok=false;break;}}
-        else if(f.t=='m'){if(f.v.indexOf(txt)<0){ok=false;break;}}
-        else if(f.t=='s'){var hit=false;for(var q=0;q<f.ks.length;q++)if(txt.toUpperCase().indexOf(f.ks[q])>=0){hit=true;break;}if(!hit){ok=false;break;}}
-        else{var x=numv(txt);if(isNaN(x)||(f.min!=null&&x<f.min)||(f.max!=null&&x>f.max)){ok=false;break;}}}}
-    if(ok&&q)ok=tr.textContent.toUpperCase().indexOf(q)>=0;
-    tr.style.display=ok?'':'none';if(ok)n++;
-  });
-  document.getElementById('cnt').textContent='显示 '+n+' 行';
-}
-apply();
-
-/* ================= 列头筛选（Excel式: 全部列） ================= */
-var curMenu=null;
-function numv(s){s=String(s).replace(/[%★,\s]/g,'');return /^-?\d+(\.\d+)?$/.test(s)?parseFloat(s):NaN;}
-function colInit(){
-  document.querySelectorAll('table').forEach(function(tb){
-    tb.querySelectorAll('thead th').forEach(function(th,ci){
-      th.classList.add('fth');
-      var b=document.createElement('button');b.className='cfbtn';b.textContent='▾';b.title='筛选本列';
-      b.onclick=function(ev){ev.stopPropagation();colToggle(tb,ci,b);};
-      th.appendChild(b);
-    });
-  });
-}
-function colUnique(tb,ci){
-  var seen={},out=[];
-  tb.querySelectorAll('tbody tr').forEach(function(tr){
-    var td=tr.cells[ci];if(!td)return;
-    var t=td.textContent.trim();if(!t||t==='·'||t==='–')return;
-    if(!seen[t]){seen[t]=1;out.push(t);}
-  });
-  return out.sort();
-}
-function colToggle(tb,ci,btn){
-  if(curMenu){curMenu.remove();curMenu=null;}
-  var vals=colUnique(tb,ci);
-  var cur=tb._filters?tb._filters[ci]||null:null;
-  var numeric=vals.length>0&&vals.every(function(v){return !isNaN(numv(v));});
-  var m=document.createElement('div');m.className='cmenu';
-  if(vals.length<=15){
-    var sel=new Set();
-    if(cur&&cur.t=='m')cur.v.forEach(function(x){sel.add(x);});
-    else if(cur&&cur.t=='v')sel.add(cur.v);
-    var h='<div class="clist">';
-    vals.forEach(function(v){var on=sel.has(v);h+='<button class="copt'+(on?' on':'')+'" data-v="'+v.replace(/"/g,'&quot;')+'">'+(on?'✓ ':'')+v+'</button>';});
-    h+='</div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    m.innerHTML=h;
-    m.querySelectorAll('.copt').forEach(function(ob){ob.onclick=function(ev){ev.stopPropagation();
-      var v=ob.dataset.v;
-      if(sel.has(v)){sel.delete(v);ob.classList.remove('on');ob.textContent=v;}
-      else{sel.add(v);ob.classList.add('on');ob.textContent='✓ '+v;}
-    };});
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      colSet(tb,ci,sel.size?{t:'m',v:Array.from(sel)}:null);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
-  }else if(numeric){
-    m.innerHTML='<div class="crange"><input class="cmin" type="number" placeholder="最小" step="any"><span>~</span><input class="cmax" type="number" placeholder="最大" step="any"></div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    if(cur&&cur.t=='r'){m.querySelector('.cmin').value=cur.min!=null?cur.min:'';m.querySelector('.cmax').value=cur.max!=null?cur.max:'';}
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      var mn=m.querySelector('.cmin').value,mx=m.querySelector('.cmax').value;
-      var f=(mn!==''||mx!=='')?{t:'r',min:mn===''?null:parseFloat(mn),max:mx===''?null:parseFloat(mx)}:null;
-      colSet(tb,ci,f);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
-  }else{
-    m.innerHTML='<div class="crange"><input class="csub" type="text" placeholder="多关键词用逗号/空格隔开"></div><div class="cbtns"><button class="cok">应用</button><button class="cclr">清除</button></div>';
-    if(cur&&cur.t=='s')m.querySelector('.csub').value=cur.ks.join(' ');
-    m.querySelector('.cok').onclick=function(ev){ev.stopPropagation();
-      var s=m.querySelector('.csub').value.trim();
-      var ks=s?s.split(/[,，\s]+/).filter(Boolean).map(function(x){return x.toUpperCase();}):null;
-      colSet(tb,ci,ks?{t:'s',ks:ks}:null);m.remove();curMenu=null;};
-    m.querySelector('.cclr').onclick=function(ev){ev.stopPropagation();colSet(tb,ci,null);m.remove();curMenu=null;};
-  }
-  document.body.appendChild(m);
-  var r=btn.getBoundingClientRect();
-  m.style.left=Math.max(6,Math.min(r.left,window.innerWidth-170))+'px';
-  m.style.top=Math.min(r.bottom+3,window.innerHeight-200)+'px';
-  curMenu=m;
-}
-function colSet(tb,ci,f){
-  tb._filters=tb._filters||{};
-  if(f)tb._filters[ci]=f;else delete tb._filters[ci];
-  tb.querySelectorAll('thead th').forEach(function(th,c){
-    var b=th.querySelector('.cfbtn');
-    if(b)b.classList.toggle('act',!!(tb._filters&&tb._filters[c]));
-  });
-  apply();
-}
-document.addEventListener('click',function(e){
-  if(curMenu&&!e.target.closest('.cmenu')&&!e.target.classList.contains('cfbtn')){curMenu.remove();curMenu=null;}
-});
-colInit();
-
-/* ================= 吸附头高度动态测量（防错位） ================= */
-function hdFix(){
-  var h=document.getElementById('headbar');
-  if(h)document.documentElement.style.setProperty('--hd',h.offsetHeight+'px');
-}
-window.addEventListener('resize',hdFix);
-window.addEventListener('load',hdFix);
-hdFix();
-
-/* ================= 实时行情刷新（腾讯行情 · 跨域 script 注入） ================= */
-var lvOn=true, lvTimer=null, lvCodes=[], lvQuotes={};
-function lvToday(){var d=new Date();return ''+d.getFullYear()+('0'+(d.getMonth()+1)).slice(-2)+('0'+d.getDate()).slice(-2);}
-function lvInSession(){
-  var d=new Date(),w=d.getDay();if(w===0||w===6)return false;
-  var m=d.getHours()*100+d.getMinutes();
-  return (m>=925&&m<=1132)||(m>=1258&&m<=1502);
-}
-function lvCollect(){
-  var seen={},arr=[];
-  document.querySelectorAll('tr[data-code]').forEach(function(tr){
-    var c=tr.dataset.code;if(c&&!seen[c]){seen[c]=1;arr.push(c);}
-  });
-  lvCodes=arr;return arr;
-}
-function lvLoad(codes,cb){
-  var s=document.createElement('script');s.charset='GBK';
-  s.src='https://qt.gtimg.cn/q='+codes.join(',')+'&_='+Date.now();
-  var done=false;
-  s.onload=s.onerror=function(){if(done)return;done=true;try{s.remove();}catch(e){}cb();};
-  document.head.appendChild(s);
-}
-function lvApply(){
-  var tdy=lvToday(),okSet={},b1=0,b2=0;
-  document.querySelectorAll('tr[data-code]').forEach(function(tr){
-    var code=tr.dataset.code,s=window['v_'+code];
-    if(!s)return;
-    var p=s.split('~');
-    if(p.length<35)return;
-    var price=parseFloat(p[3]),pct=parseFloat(p[32]);
-    if(!isFinite(price)||price<=0)return;
-    okSet[code]=1;
-    var col = pct>0.001?'#c0392b':(pct<-0.001?'#1e8449':'#566573');
-    var sign = pct>0.001?'+':'';
-    var d0=parseFloat(tr.dataset.d0low||'');
-    var d1d=tr.dataset.d1date||'';
-    var lq=tr.querySelector('.lq');
-    if(lq){
-      var html='<b style="color:'+col+';">'+price.toFixed(2)+'</b> <span style="font-size:11px;color:'+col+';">'+sign+pct.toFixed(2)+'%</span>';
-      if(!d1d&&isFinite(d0)&&d0>0&&price<d0){html+=' <span class="brk">破线</span>';b1++;}
-      lq.innerHTML=html;lq.style.color='';
-    }
-    if(isFinite(d0)&&d0>0&&isFinite(price)&&price>0&&(!d1d||d1d===tdy)){
-      var cl=tr.querySelector('.lv-close');if(cl)cl.innerHTML=price.toFixed(2)+' <span class="nowtag">今</span>';
-      var vs=tr.querySelector('.lv-vs');
-      if(vs){
-        var g=(price-d0)/d0*100;
-        if(g<=0.001){vs.style.background='#fdedec';vs.innerHTML='<b style="color:#c0392b;">破线</b>';b2++;tr.classList.add('brkrow');}
-        else{vs.style.background='';vs.innerHTML='<b style="color:'+(g<1?'#d35400':'#1e8449')+';">+'+g.toFixed(1)+'%</b>';tr.classList.remove('brkrow');}
-      }
-    }
-  });
-  return {ok:Object.keys(okSet).length,b1:b1,b2:b2};
-}
-function lvDone(){
-  var r=lvApply();
-  var d=new Date(),pad=function(n){return ('0'+n).slice(-2);};
-  var hh=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
-  var sess=lvInSession();
-  document.getElementById('lvmsg').innerHTML=(sess?'<b style="color:#7dcea0;">盘中实时</b>':'<span style="color:#f8c471;">非交易时段·显示最近价</span>')
-    +' · 更新 '+hh+' · 覆盖 '+r.ok+'/'+lvCodes.length+' 只';
-  document.getElementById('lvbrk1').textContent=r.b1;
-  document.getElementById('lvbrk2').textContent=r.b2;
-  hdFix();
-  var dot=document.getElementById('lvdot');
-  dot.className='dot'+(lvOn?'':(sess?'':' off'));
-  clearTimeout(lvTimer);
-  if(lvOn)lvTimer=setTimeout(lvRefresh,sess?20000:120000);
-}
-function lvRefresh(){
-  if(!lvOn)return;
-  var codes=lvCollect();if(!codes.length)return;
-  var B=90,bs=[],i;
-  for(i=0;i<codes.length;i+=B)bs.push(codes.slice(i,i+B));
-  var k=0;
-  (function next(){
-    if(k>=bs.length){lvDone();return;}
-    lvLoad(bs[k++],function(){setTimeout(next,50);});
-  })();
-}
-function lvToggle(){
-  lvOn=!lvOn;
-  document.getElementById('lvbtn').textContent=lvOn?'暂停':'继续';
-  document.getElementById('lvmsg').innerHTML=lvOn?'继续刷新中…':'已暂停（点「继续」恢复）';
-  hdFix();
-  clearTimeout(lvTimer);
-  if(lvOn)lvRefresh();
-}
-setTimeout(lvRefresh,600);
-
-/* ================= 大盘实时: 上证指数 / 主力净流入 / 60·30·15·5分 KDJ ================= */
+/* ==== 大盘实时: 上证指数 / 主力净流入 / 60·30·15·5分 KDJ ==== */
 var mktTimer=null;
+function mktInSession(){var d=new Date(),w=d.getDay();if(w===0||w===6)return false;var m=d.getHours()*100+d.getMinutes();return (m>=925&&m<=1132)||(m>=1258&&m<=1502);}
 function mktScript(url){
   return new Promise(function(res){
     var s=document.createElement('script'); s.src=url; var d=false;
@@ -479,8 +111,8 @@ function mktRefresh(){
   var d=new Date(), pad=function(n){ return ('0'+n).slice(-2); };
   var st=document.getElementById('mktStamp'); if(st) st.textContent='更新 '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
   clearTimeout(mktTimer);
-  mktTimer=setTimeout(mktRefresh, lvInSession()?20000:120000);
+  mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);
 }
-setTimeout(mktRefresh, 700);
+setTimeout(mktRefresh, 300);
 </script>
 </body></html>

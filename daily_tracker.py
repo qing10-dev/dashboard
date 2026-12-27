@@ -17,6 +17,8 @@ import pandas as pd, numpy as np, sys, json, os, datetime
 
 STK = os.environ.get('STKBT', os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(STK, 'kline_all.csv')
+POOL = os.path.join(STK, 'pool.csv')
+POOL_STAT = {}
 CONFIRMED = ['顶格(89%档)', '强确认(86%档)', '确认(74%档)', '排雷回避(43%)']
 
 def fetch_update():
@@ -858,6 +860,60 @@ def build_scan():
         int((bottom_ok & turn_ok & cap_ok).sum()), int((up_ok & turn_ok & cap_ok & ~bottom_ok).sum()), len(sel),
         int((sel['分类']=='刚启动').sum()), int((sel['分类']=='刚到位').sum()), int((sel['分类']=='上涨').sum())), flush=True)
 
+    # ===== 持久池(2026-12-28): 日K>65 或 日K朝下走 → 剔除换新票; 今日入选不在池 → 补充 =====
+    POOL_COLS = ['代码', '名称', '加入日期', '分类', '周K分类', '状态', '剔除日期', '剔除原因']
+    if os.path.exists(POOL):
+        pool = pd.read_csv(POOL, encoding='utf-8-sig', dtype=str).fillna('')
+    else:
+        pool = pd.DataFrame(columns=POOL_COLS)
+    _cm = cur.set_index('code')
+    _removed_today, _rem_msg = set(), []
+    for _idx in pool.index[pool['状态'] == '在池']:
+        _c = pool.at[_idx, '代码']
+        if _c not in _cm.index:
+            continue
+        if pool.at[_idx, '加入日期'] == last:
+            continue  # 当日刚入池不评估剔除(避免同一数据重复跑就把新票踢掉)
+        _K = _cm.at[_c, 'K']; _Kp = _cm.at[_c, 'K_prev']; _D = _cm.at[_c, 'D']
+        _rs = ''
+        # 只对已进入上升段(日K>D)的票做止盈/走弱剔除; K≤D 是筑底段不动
+        if pd.notna(_K) and pd.notna(_D) and float(_K) > float(_D):
+            if float(_K) > 65:
+                _rs = '日K>65'
+            elif pd.notna(_Kp) and float(_K) < float(_Kp) - 0.05:
+                _rs = '日K朝下走'
+        if _rs:
+            pool.at[_idx, '状态'] = '已剔除'
+            pool.at[_idx, '剔除日期'] = last
+            pool.at[_idx, '剔除原因'] = _rs
+            _removed_today.add(_c)
+            _rem_msg.append('%s(%s)' % (pool.at[_idx, '名称'], _rs))
+    _act = set(pool.loc[pool['状态'] == '在池', '代码'])
+    _added = []
+    for _, _r in sel.iterrows():
+        _c = _r['code']
+        if _c in _act or _c in _removed_today:
+            continue
+        pool = pd.concat([pool, pd.DataFrame([{
+            '代码': _c, '名称': _r.get('name', ''), '加入日期': last,
+            '分类': _r['分类'], '周K分类': _r['周K分类'], '状态': '在池',
+            '剔除日期': '', '剔除原因': ''}])], ignore_index=True)
+        _act.add(_c); _added.append(str(_r.get('name', _c)))
+    pool.to_csv(POOL, index=False, encoding='utf-8-sig')
+    POOL_STAT['n'] = len(_act); POOL_STAT['added'] = len(_added); POOL_STAT['removed'] = len(_rem_msg)
+    POOL_STAT['added_txt'] = '、'.join(_added[:20]); POOL_STAT['rem_txt'] = '、'.join(_rem_msg[:20])
+    print('持久池: 在池%d | 今新增%d(%s) | 今剔除%d(%s)' % (len(_act), len(_added), '、'.join(_added[:15]), len(_rem_msg), '、'.join(_rem_msg[:15])), flush=True)
+    # 展示集 = 在池票(按今日数据重算分类)
+    sel = cur[cur['code'].isin(_act)].copy()
+    c_arr = (sel['K_prev'] > 20) & (sel['K'] <= 20)
+    c_st = (sel['K'] <= 20) & (sel['K'] > sel['K_prev'])
+    w_arr2 = (sel['周K_prev'] > 20) & (sel['周K'] <= 20)
+    w_st2 = (sel['周K'] <= 20) & (sel['周K'] > sel['周K_prev'])
+    bot2 = (c_arr | c_st) & (w_arr2 | w_st2)
+    up2 = (sel['周K'] > sel['周K_D']) & (sel['K'] > sel['D']) & (sel['K'] <= 65)
+    sel['分类'] = np.select([bot2 & c_st, bot2, up2 & ~bot2], ['刚启动', '刚到位', '上涨'], default='持有')
+    sel['周K分类'] = np.select([bot2 & w_st2, bot2, up2 & ~bot2], ['周K启动', '周K到位', '周K上涨'], default='周K—')
+
     import concurrent.futures as _cf
     kinds = [('60分K', 'm60'), ('30分K', 'm30'), ('15分K', 'm15'), ('5分K', 'm5')]
     upto = str(last).replace('-', '')
@@ -1034,6 +1090,8 @@ def to_html_scan(out):
             return '<span class="bd" style="color:#ff8a8a;border-color:#5a2a2a;background:rgba(240,90,90,.10)">刚启动</span>'
         if c == '上涨':
             return '<span class="bd" style="color:#e8c15a;border-color:#5a4a1a;background:rgba(241,196,15,.08)">上涨</span>'
+        if c == '持有':
+            return '<span class="bd" style="color:#9aa4b2;border-color:#3a4150;background:rgba(255,255,255,.04)">持有</span>'
         return '<span class="bd" style="color:#7fb3e8;border-color:#2a3f5a;background:rgba(127,179,232,.08)">刚到位</span>'
 
     cards = []
@@ -1083,7 +1141,7 @@ def to_html_scan(out):
             '<div class="mid">%s</div><div class="bot">%s</div></div>' % (
                 ' hot' if _hot else '', _f30, _f60, _f15, _f5, _fx,
                 r['名称'], str(r['代码'])[2:], badges, cls, chg, hbs_html, mid, bot))
-        catc = '#c0392b' if r['分类'] == '刚启动' else ('#b8860b' if r['分类'] == '上涨' else '#1a5276')
+        catc = '#c0392b' if r['分类'] == '刚启动' else ('#b8860b' if r['分类'] == '上涨' else ('#1a5276' if r['分类'] == '刚到位' else '#7f8c8d'))
         tchg = TRED if chg > 0 else (TGRN if chg < 0 else '#7f8c8d')
         trows.append(
             '<tr%s data-d30="%d" data-d60="%d" data-d15="%d" data-d5="%d" data-x30="%d">'
@@ -1204,7 +1262,7 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 <span class="mkk" id="mkK5">5分 --</span>
 </div>
 </div>
-<p class="cond">选股：①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；两者满足其一，且 换手率 3%~10% 且 流通市值 40~200亿　｜　共 __N__ 只（刚启动 __NS__ / 刚到位 __NA__ / 上涨 __NU__）</p>
+<p class="cond">池规则：入池=①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；且 换手率 3%~10% 且 流通市值 40~200亿　｜　剔除=日K&gt;65 或 日K已朝下走 → 换新票　｜　在池 __N__ 只（刚启动 __NS__ / 刚到位 __NA__ / 上涨 __NU__）　今新增 __ADD__（__ADDTXT__） / 今剔除 __REM__（__REMTXT__）</p>
 <div class="fbar" id="fbar">
 <button class="fbtn on" data-f="all" onclick="fset('all',this)">池内 __N__ 只</button>
 <button class="fbtn" data-f="d30" onclick="fset('d30',this)">★30分到位 __N30__ 只</button>
@@ -1317,7 +1375,9 @@ function fset(f, btn){
         .replace('__NU__', str(nup)) \
         .replace('__N30__', str(n30)).replace('__N60__', str(n60)).replace('__N15__', str(n15)) \
         .replace('__N5__', str(n5)).replace('__NX30__', str(nx30)) \
-        .replace('__CARDS__', ''.join(cards)).replace('__TROWS__', ''.join(trows))
+        .replace('__CARDS__', ''.join(cards)).replace('__TROWS__', ''.join(trows)) \
+        .replace('__ADD__', str(POOL_STAT.get('added', 0))).replace('__REM__', str(POOL_STAT.get('removed', 0))) \
+        .replace('__ADDTXT__', POOL_STAT.get('added_txt', '') or '—').replace('__REMTXT__', POOL_STAT.get('rem_txt', '') or '—')
     open(os.path.join(STK, 'watchlist_tracker.html'), 'w', encoding='utf-8').write(html)
     open(os.path.join(STK, 'index.html'), 'w', encoding='utf-8').write(html)
     print('看板已生成 watchlist_tracker.html (%d 只卡片)' % len(cards))

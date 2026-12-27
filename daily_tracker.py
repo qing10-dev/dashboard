@@ -778,6 +778,40 @@ def _minute_bars(code, kind, upto, cache_dir, timeout=8):
     return [b for b in bars if b[0][:8] <= upto]
 
 
+def _main_flow_batch(codes, last_date, timeout=8):
+    """东财个股当日主力资金(净流入额元, 净占比%, 日期). 多线程+双域名回退."""
+    import urllib.request as _u, json as _json, concurrent.futures as _cf
+    def _one(code):
+        secid = ('1.' if str(code).startswith('sh') else '0.') + str(code)[2:]
+        path = ('/api/qt/stock/fflow/daykline/get?lmt=10&klt=101&secid=%s'
+                '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57'
+                '&ut=fa5fd1943c7b386f172d6893dbfba10b' % secid)
+        for host in ('https://push2.eastmoney.com', 'https://push2his.eastmoney.com'):
+            try:
+                req = _u.Request(host + path, headers={'User-Agent': 'Mozilla/5.0',
+                                                        'Referer': 'https://quote.eastmoney.com/'})
+                j = _json.loads(_u.urlopen(req, timeout=timeout).read().decode('utf-8', 'ignore'))
+                ks = (j.get('data') or {}).get('klines') or []
+                for kl in reversed(ks):
+                    pp = kl.split(',')
+                    if len(pp) >= 7 and pp[0] == last_date:
+                        return code, (float(pp[1]), float(pp[6]), pp[0])
+                if ks:
+                    pp = ks[-1].split(',')
+                    if len(pp) >= 7:
+                        return code, (float(pp[1]), float(pp[6]), pp[0])
+            except Exception:
+                continue
+        return code, (np.nan, np.nan, '')
+    res = {}
+    if not len(codes):
+        return res
+    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+        for c, v in ex.map(_one, list(codes)):
+            res[c] = v
+    return res
+
+
 def _minute_kd_cci(code, kind, upto, cache_dir, timeout=8):
     """分钟周期: 返回 (K,D,K前值,D前值,CCI,CCI前值); 数据不足返回None"""
     rows = _minute_bars(code, kind, upto, cache_dir, timeout)
@@ -974,6 +1008,11 @@ def build_scan():
         out[cc] = sel[cc].round(1); out[cc + '_prev'] = sel[cc + '_prev'].round(1)
     out['_o'] = (out['分类'] != '刚启动').astype(int)
     out = out.sort_values(['_o', '今日涨幅%']).drop(columns='_o').reset_index(drop=True)
+    # 当日主力资金(东财 fflow daykline, 与数据日期对齐)
+    _mf = _main_flow_batch(out['代码'].tolist(), str(last))
+    out['主力净流入'] = [float(_mf.get(c, (np.nan, np.nan, ''))[0]) for c in out['代码']]
+    out['主力净占比'] = [float(_mf.get(c, (np.nan, np.nan, ''))[1]) for c in out['代码']]
+    print('当日主力资金: %d/%d 拿到' % (int(out['主力净流入'].notna().sum()), len(out)), flush=True)
     out.to_csv(os.path.join(STK, 'watchlist_tracker.csv'), index=False, encoding='utf-8-sig')
     print('输出 %d 行' % len(out), flush=True)
     return out
@@ -1085,6 +1124,26 @@ def to_html_scan(out):
                 ccol, cf, acL2, ar2)
         return '<td class="ktd">%s%s</td>' % (line, sub)
 
+    def mf_fmt(v):
+        if pd.isna(v):
+            return '—'
+        v = float(v)
+        if abs(v) >= 1e8:
+            return ('%+.2f亿' % (v / 1e8)) if v != 0 else '0'
+        if abs(v) >= 1e4:
+            return ('%+.0f万' % (v / 1e4)) if v != 0 else '0'
+        return '%+.0f' % v
+
+    def mf_html(r, tag=''):
+        v = r.get('主力净流入') if hasattr(r, 'get') else np.nan
+        p = r.get('主力净占比') if hasattr(r, 'get') else np.nan
+        if pd.isna(v):
+            return '<span class="mf flat"><b>—</b></span>'
+        v = float(v)
+        cls = 'pos' if v > 0 else ('neg' if v < 0 else 'flat')
+        pt = ('<s>%+.2f%%</s>' % float(p)) if pd.notna(p) else ''
+        return '<span class="mf %s" data-code="%s"><b>%s</b>%s</span>' % (cls, str(r['代码']), mf_fmt(v), pt)
+
     def cat_badge(c):
         if c == '刚启动':
             return '<span class="bd" style="color:#ff8a8a;border-color:#5a2a2a;background:rgba(240,90,90,.10)">刚启动</span>'
@@ -1130,10 +1189,11 @@ def to_html_scan(out):
         vtag = ' <span class="tagf">放量</span>' if vr >= 1.5 else (' <span style="color:#8b93a1">缩量</span>' if vr < 0.8 else '')
         wK = r.get('周K')
         wKs = ('<span>周K <b>%.1f</b></span>' % float(wK)) if pd.notna(wK) else ''
-        bot = ('<span>量比 <b>%.2f</b>%s</span>'
+        bot = ('<span>主力 %s</span>'
+               '<span>量比 <b>%.2f</b>%s</span>'
                '<span>市值 <b>%.1f亿</b></span>%s'
                '<span>昨低 <b>%.2f</b></span><span>今低 <b>%.2f</b></span><span>收盘 <b>%.2f</b></span>') % (
-            vr, vtag, float(r['市值(亿)']), wKs, float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘']))
+            mf_html(r), vr, vtag, float(r['市值(亿)']), wKs, float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘']))
         cards.append(
             '<div class="card%s" data-d30="%d" data-d60="%d" data-d15="%d" data-d5="%d" data-x30="%d">'
             '<div class="top"><span class="star">★</span><span class="nm">%s</span><span class="cd">%s</span> %s'
@@ -1149,6 +1209,7 @@ def to_html_scan(out):
             '<td><b style="color:%s;">%s</b> <span style="color:#7f8c8d;font-size:11px;">%s</span></td>'
             '%s%s%s%s%s%s'
             '<td style="color:%s;font-weight:700;text-align:right;">%+.2f</td>'
+            '<td class="mftd">%s</td>'
             '<td style="text-align:right;">%.2f</td><td style="text-align:right;">%.2f</td>'
             '<td style="text-align:right;">%.1f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td></tr>' % (
                 ' class="hotrow"' if _hot else '', _f30, _f60, _f15, _f5, _fx,
@@ -1159,7 +1220,7 @@ def to_html_scan(out):
                 tcell(r.get('30分K'), r.get('30分K_D'), r.get('30分K_prev'), r.get('30分K_Dprev'), r.get('30分CCI'), r.get('30分CCI_prev')),
                 tcell(r.get('15分K'), r.get('15分K_D'), r.get('15分K_prev'), r.get('15分K_Dprev'), r.get('15分CCI'), r.get('15分CCI_prev')),
                 tcell(r.get('5分K'), r.get('5分K_D'), r.get('5分K_prev'), r.get('5分K_Dprev'), r.get('5分CCI'), r.get('5分CCI_prev')),
-                tchg, chg, float(r['换手%']), float(r['量比']), float(r['市值(亿)']),
+                tchg, chg, mf_html(r), float(r['换手%']), float(r['量比']), float(r['市值(亿)']),
                 float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘'])))
 
     html = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>日K刚启动·刚到位选股看板</title>
@@ -1209,6 +1270,9 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 .bot{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px;font-size:11.5px;color:#8b93a1;}
 .bot b{color:#cfd6e0;font-weight:600;}
 .tagf{color:#f1c40f;font-size:11px;}
+.mf b{font-weight:700;}
+.mf s{text-decoration:none;font-size:10.5px;color:#8b93a1;margin-left:3px;}
+.mf.pos b{color:#f05a5a;}.mf.neg b{color:#2ecc71;}.mf.flat b{color:#8b93a1;}
 @keyframes hotblink{0%,100%{background:#1c1f26;border-color:#262a33;}50%{background:#3a3220;border-color:#8a6d1a;}}
 .card.hot{animation:hotblink 1.1s infinite;border-left:3px solid #e67e22;}
 .card.hot .star{display:inline;}
@@ -1236,6 +1300,8 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
  tbody tr:hover{background:#f8fbfd;}
  td.nm2{font-weight:600;}
  .ktd .kv{line-height:1.4;}
+ .mftd .mf s{color:#7f8c8d;}
+ .mftd .mf.pos b{color:#c0392b;}.mftd .mf.neg b{color:#1e8449;}.mftd .mf.flat b{color:#7f8c8d;}
  .ktd em{font-style:normal;font-size:11.5px;}
  .kci{font-size:11px;color:#7f8c8d;line-height:1.3;margin-top:1px;}
  @keyframes tblblink{0%,100%{background:#fff8e1;}50%{background:#ffe082;}}
@@ -1273,7 +1339,7 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 </div>
 <div id="cards">__CARDS__</div>
 <div id="tblwrap"><table id="tk">
-<thead><tr><th>代码</th><th>名称</th><th>分类</th><th>周K</th><th>日K</th><th>60分K</th><th>30分K</th><th>15分K</th><th>5分K</th><th>今日涨幅%</th><th>换手%</th><th>量比</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
+<thead><tr><th>代码</th><th>名称</th><th>分类</th><th>周K</th><th>日K</th><th>60分K</th><th>30分K</th><th>15分K</th><th>5分K</th><th>今日涨幅%</th><th>主力净流入</th><th>换手%</th><th>量比</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
 <tbody>__TROWS__</tbody></table></div>
 </div>
 <script>
@@ -1356,6 +1422,54 @@ function mktRefresh(){
   mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);
 }
 setTimeout(mktRefresh, 300);
+
+/* 当日主力资金实时刷新(东财 fflow daykline JSONP): 盘中每分钟刷一次 */
+var mfCodes=[], mfSeq=0;
+function mfCollect(){
+  var m={}; document.querySelectorAll('.mf[data-code]').forEach(function(el){ m[el.getAttribute('data-code')]=1; });
+  mfCodes=Object.keys(m);
+}
+function mfFmt(v){
+  if(!isFinite(v)) return '—';
+  var sg = v>0?'+':'';
+  if(Math.abs(v)>=1e8) return sg+(v/1e8).toFixed(2)+'亿';
+  if(Math.abs(v)>=1e4) return sg+(v/1e4).toFixed(0)+'万';
+  return sg+v.toFixed(0);
+}
+function mfApply(code, amt, pct){
+  document.querySelectorAll('.mf[data-code="'+code+'"]').forEach(function(el){
+    el.className = 'mf ' + (amt>0?'pos':(amt<0?'neg':'flat'));
+    var b = el.querySelector('b'), s = el.querySelector('s');
+    if(b) b.textContent = mfFmt(amt);
+    if(s && isFinite(pct)) s.textContent = (pct>0?'+':'')+pct.toFixed(2)+'%';
+  });
+}
+function mfOne(code, cb){
+  var secid = (code.indexOf('sh')===0?'1.':'0.') + code.slice(2);
+  var nm = 'mfCb' + (mfSeq++), s = document.createElement('script'), done = false;
+  var t = setTimeout(function(){ fin(); cb&&cb(); }, 8000);
+  function fin(){ if(done) return; done=true; clearTimeout(t); try{ delete window[nm]; }catch(e){ window[nm]=undefined; } try{ s.remove(); }catch(e){} }
+  window[nm] = function(j){
+    try{
+      var ks = (((j||{}).data||{}).klines)||[];
+      if(ks.length){ var p = ks[ks.length-1].split(','); var amt = parseFloat(p[1]), pct = parseFloat(p[6]);
+        if(isFinite(amt)) mfApply(code, amt, pct); }
+    }catch(e){}
+    fin(); cb&&cb();
+  };
+  s.onerror = function(){ fin(); cb&&cb(); };
+  s.src = 'https://push2.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=1&klt=101&secid='+secid
+        + '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57&ut=fa5fd1943c7b386f172d6893dbfba10b&cb='+nm+'&_='+Date.now();
+  document.head.appendChild(s);
+}
+function mfRefresh(){
+  if(!mfCodes.length) mfCollect();
+  var i = 0;
+  function next(){ if(i>=mfCodes.length) return; var c = mfCodes[i++]; mfOne(c, function(){ setTimeout(next, 120); }); }
+  next();
+}
+setTimeout(function(){ mfCollect(); mfRefresh(); }, 1000);
+setInterval(function(){ if(mktInSession()) mfRefresh(); }, 60000);
 
 /* 到位/金叉筛选Tab: 点击只看对应卡片 */
 function fset(f, btn){

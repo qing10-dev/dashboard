@@ -779,36 +779,57 @@ def _minute_bars(code, kind, upto, cache_dir, timeout=8):
 
 
 def _main_flow_batch(codes, last_date, timeout=8):
-    """东财个股当日主力资金(净流入额元, 净占比%, 日期). 多线程+双域名回退."""
-    import urllib.request as _u, json as _json, concurrent.futures as _cf
-    def _one(code):
+    """东财个股当日主力资金(净流入额元, 净占比%, 日期). 多线程+双域名重试+本地缓存兜底."""
+    import urllib.request as _u, json as _json, concurrent.futures as _cf, time as _t
+    cfile = os.path.join(STK, 'mainflow_cache.json')
+    cache = {}
+    if os.path.exists(cfile):
+        try:
+            cache = _json.load(open(cfile))
+        except Exception:
+            cache = {}
+    def _fetch(code):
         secid = ('1.' if str(code).startswith('sh') else '0.') + str(code)[2:]
         path = ('/api/qt/stock/fflow/daykline/get?lmt=10&klt=101&secid=%s'
                 '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57'
                 '&ut=fa5fd1943c7b386f172d6893dbfba10b' % secid)
         for host in ('https://push2.eastmoney.com', 'https://push2his.eastmoney.com'):
-            try:
-                req = _u.Request(host + path, headers={'User-Agent': 'Mozilla/5.0',
-                                                        'Referer': 'https://quote.eastmoney.com/'})
-                j = _json.loads(_u.urlopen(req, timeout=timeout).read().decode('utf-8', 'ignore'))
-                ks = (j.get('data') or {}).get('klines') or []
-                for kl in reversed(ks):
-                    pp = kl.split(',')
-                    if len(pp) >= 7 and pp[0] == last_date:
-                        return code, (float(pp[1]), float(pp[6]), pp[0])
-                if ks:
-                    pp = ks[-1].split(',')
-                    if len(pp) >= 7:
-                        return code, (float(pp[1]), float(pp[6]), pp[0])
-            except Exception:
-                continue
-        return code, (np.nan, np.nan, '')
-    res = {}
+            for _att in range(2):
+                try:
+                    req = _u.Request(host + path, headers={'User-Agent': 'Mozilla/5.0',
+                                                            'Referer': 'https://quote.eastmoney.com/'})
+                    j = _json.loads(_u.urlopen(req, timeout=timeout).read().decode('utf-8', 'ignore'))
+                    ks = (j.get('data') or {}).get('klines') or []
+                    for kl in reversed(ks):
+                        pp = kl.split(',')
+                        if len(pp) >= 7 and pp[0] == last_date:
+                            return (float(pp[1]), float(pp[6]), pp[0], True)
+                    break  # 请求成功但日期不匹配, 不重试
+                except Exception:
+                    _t.sleep(0.4)
+        return None
+    def _one(code):
+        got = _fetch(code)
+        if got:
+            return code, got
+        c = cache.get(code) or {}
+        if str(c.get('d', '')) == str(last_date):
+            return code, (float(c.get('a')), float(c.get('p')), c.get('d'), False)
+        return code, (np.nan, np.nan, '', False)
+    res, fresh = {}, {}
     if not len(codes):
         return res
-    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+    with _cf.ThreadPoolExecutor(max_workers=6) as ex:
         for c, v in ex.map(_one, list(codes)):
-            res[c] = v
+            res[c] = (v[0], v[1], v[2])
+            if len(v) > 3 and v[3]:
+                fresh[c] = {'d': v[2], 'a': v[0], 'p': v[1]}
+    if fresh:
+        cache.update(fresh)
+        try:
+            _json.dump(cache, open(cfile, 'w'))
+        except Exception:
+            pass
     return res
 
 
@@ -1211,7 +1232,7 @@ def to_html_scan(out):
             '<td style="color:%s;font-weight:700;text-align:right;">%+.2f</td>'
             '<td class="mftd">%s</td>'
             '<td style="text-align:right;">%.2f</td><td style="text-align:right;">%.2f</td>'
-            '<td style="text-align:right;">%.1f</td><td>%.2f</td><td>%.2f</td><td>%.2f</td></tr>' % (
+            '<td style="text-align:right;">%.1f</td><td style="text-align:right;">%.2f</td><td style="text-align:right;">%.2f</td><td style="text-align:right;">%.2f</td></tr>' % (
                 ' class="hotrow"' if _hot else '', _f30, _f60, _f15, _f5, _fx,
                 r['代码'], r['名称'], catc, r['分类'], str(r.get('周K分类', '')),
                 tcell(r.get('周K'), r.get('周K_D'), r.get('周K_prev'), r.get('周K_Dprev'), None, None),
@@ -1294,12 +1315,15 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
  .fbtn.on{background:#1a5276;border-color:#1a5276;color:#fff;}
  #cards{display:none;}
  #tblwrap{display:block;overflow-x:auto;background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);}
- table{border-collapse:collapse;width:100%;font-size:12.5px;}
+ table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums;}
  th{background:#2c3e50;color:#fff;padding:6px 8px;text-align:left;white-space:nowrap;font-weight:500;}
  td{padding:4px 8px;border-bottom:1px solid #eef1f2;white-space:nowrap;vertical-align:top;color:#2c3e50;}
  tbody tr:hover{background:#f8fbfd;}
  td.nm2{font-weight:600;}
- .ktd .kv{line-height:1.4;}
+ .ktd .kv,.ktd .kci{display:flex;justify-content:center;align-items:baseline;gap:2px;line-height:1.4;}
+ td.ktd{text-align:center;}
+ td.mftd{text-align:right;}
+ th,td{font-variant-numeric:tabular-nums;}
  .mftd .mf s{color:#7f8c8d;}
  .mftd .mf.pos b{color:#c0392b;}.mftd .mf.neg b{color:#1e8449;}.mftd .mf.flat b{color:#7f8c8d;}
  .ktd em{font-style:normal;font-size:11.5px;}
@@ -1339,7 +1363,7 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 </div>
 <div id="cards">__CARDS__</div>
 <div id="tblwrap"><table id="tk">
-<thead><tr><th>代码</th><th>名称</th><th>分类</th><th>周K</th><th>日K</th><th>60分K</th><th>30分K</th><th>15分K</th><th>5分K</th><th>今日涨幅%</th><th>主力净流入</th><th>换手%</th><th>量比</th><th>市值(亿)</th><th>昨日最低价</th><th>今日最低价</th><th>收盘</th></tr></thead>
+<thead><tr><th>代码</th><th>名称</th><th>分类</th><th style="text-align:center;">周K</th><th style="text-align:center;">日K</th><th style="text-align:center;">60分K</th><th style="text-align:center;">30分K</th><th style="text-align:center;">15分K</th><th style="text-align:center;">5分K</th><th style="text-align:right;">今日涨幅%</th><th style="text-align:right;">主力净流入</th><th style="text-align:right;">换手%</th><th style="text-align:right;">量比</th><th style="text-align:right;">市值(亿)</th><th style="text-align:right;">昨日最低价</th><th style="text-align:right;">今日最低价</th><th style="text-align:right;">收盘</th></tr></thead>
 <tbody>__TROWS__</tbody></table></div>
 </div>
 <script>

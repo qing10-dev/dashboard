@@ -89,7 +89,7 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 }
 </style></head><body>
 <div class="wrap">
-<h1>日K刚启动 / 刚到位 选股 <small>数据截止 2026-12-28（周一）</small></h1>
+<h1>日K刚启动 / 刚到位 选股 <small>数据截止 2026-12-28（周一） <span id="liveTag" style="font-weight:700;"></span> <span id="liveStamp" style="color:#7f8c8d;font-size:11px;"></span></small></h1>
 <div class="mktbar" id="mktbar">
 <div class="mkrow">
 <span class="mktag">大盘实时</span>
@@ -106,7 +106,7 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 <span class="mkk" id="mkK5">5分 --</span>
 </div>
 </div>
-<p class="cond">池规则：入池=①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；且 换手率 3%~10% 且 流通市值 40~200亿　｜　剔除=日K&gt;65 或 日K已朝下走 → 换新票　｜　在池 35 只（刚启动 4 / 刚到位 2 / 上涨 23）　今新增 9（金证股份、南天信息、天娱数科、大金重工、浙江众成、宝鼎科技、电光科技、利民股份、万里石） / 今剔除 1（启明信息(日K>65)）</p>
+<p class="cond">池规则：入池=①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；且 换手率 3%~10% 且 流通市值 40~200亿　｜　剔除=日K&gt;65 或 日K已朝下走 → 换新票　｜　在池 35 只（刚启动 4 / 刚到位 2 / 上涨 23）　今新增 0（—） / 今剔除 0（—）</p>
 <div class="fbar" id="fbar">
 <button class="fbtn on" id="b-all" data-f="all" onclick="fset('all',this)">池内 35 只</button>
 <button class="fbtn" id="b-d30" data-f="d30" onclick="fset('d30',this)">★30分到位 5 只</button>
@@ -422,7 +422,13 @@ function qtRefresh(){
       touched=true;
     });
     if(touched) renderAll();
+    stampLive();
   });
+}
+function stampLive(){
+  var d=new Date(), p=function(n){ return ('0'+n).slice(-2); };
+  var el=document.getElementById('liveStamp');
+  if(el) el.textContent='数据更新 '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
 }
 /* ---- 腾讯分钟K(CORS fetch, 与构建时同源): 60/30/15/5 分序列 → 重算 ---- */
 var minBusy=false;
@@ -500,7 +506,9 @@ function liveRefresh(){
 }
 setTimeout(function(){
   try{ renderAll(); }catch(e){}
-  try{ if(mktInSession()) liveRefresh(); else { qtRefresh(); mfRefreshAll(); } }catch(e){}
+  var lt=document.getElementById('liveTag');
+  if(lt && mktInSession()){ lt.textContent='● 盘中实时'; lt.style.color='#2ecc71'; }
+  try{ if(mktInSession()){ liveRefresh(); minRefreshAll(); } else { qtRefresh(); mfRefreshAll(); } }catch(e){}
   setInterval(function(){ if(mktInSession()) liveRefresh(); }, 15000);
   setInterval(function(){ if(mktInSession()) minRefreshAll(); }, 60000);
 }, 400);

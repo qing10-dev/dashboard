@@ -1,14 +1,14 @@
 name: daily-dashboard
 on:
   schedule:
-    # UTC 01:00 = 北京时间 09:00，早盘前扫描：补充新票 / 剔除走弱票
-    - cron: '0 1 * * 1-5'
+    # 盘中每15分钟(UTC 01:00-07:45 = 北京 09:00-15:45)自动刷新全部个股数据
+    - cron: '*/15 1-7 * * 1-5'
     # UTC 07:35 = 北京时间 15:35，A股收盘后自动跑
     - cron: '35 7 * * 1-5'
   workflow_dispatch: {}
 concurrency:
   group: daily-dashboard
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:

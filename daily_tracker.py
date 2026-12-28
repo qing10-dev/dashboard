@@ -19,6 +19,7 @@ STK = os.environ.get('STKBT', os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(STK, 'kline_all.csv')
 POOL = os.path.join(STK, 'pool.csv')
 POOL_STAT = {}
+SDATA = []
 CONFIRMED = ['顶格(89%档)', '强确认(86%档)', '确认(74%档)', '排雷回避(43%)']
 
 def fetch_update():
@@ -45,8 +46,8 @@ def fetch_update():
                 continue
         return None
 
-    from datetime import datetime
-    now = datetime.now()
+    from datetime import datetime, timedelta
+    now = datetime.now() + timedelta(hours=8)   # GitHub runner 是 UTC, 统一用北京时间
     today = now.strftime('%Y-%m-%d')
     after_close = now.hour >= 15   # 15点前的盘中K线是半根, 只进today_live.csv不污染历史
     live_rows = []
@@ -94,14 +95,24 @@ def _minute_k_cached(code, kind, upto, cache_dir, timeout=8, last_n=1):
     if os.path.exists(fn):
         try: meta = _json.load(open(fn))
         except Exception: meta = None
-    now = datetime.datetime.now()
+    now = datetime.datetime.now() + datetime.timedelta(hours=8)   # 北京时间(云端 runner 为 UTC)
     today = now.strftime('%Y%m%d')
     need_fetch = meta is None
     if meta:
         ft = str(meta.get('t', ''))
-        if ft[:8] < upto: need_fetch = True
-        elif ft[:8] == upto and today > upto and now.hour >= 15 and ft[8:12] < '1500':
-            need_fetch = True   # 缓存是盘中抓的, 收盘后补抓完整
+        if ft[:8] < upto:
+            need_fetch = True
+        elif ft[:8] == upto:
+            if now.hour >= 15 and ft[8:12] < '1500':
+                need_fetch = True   # 缓存是盘中抓的, 收盘后补抓完整
+            elif now.hour < 15:
+                try:
+                    _ct = datetime.datetime.strptime(ft, '%Y%m%d%H%M')
+                    _age = (now - _ct).total_seconds()
+                    if _age > 180 or _age < -60:
+                        need_fetch = True   # 盘中缓存超过3分钟就刷新
+                except Exception:
+                    need_fetch = True
     if need_fetch:
         for host in ('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=',
                      'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param='):
@@ -752,12 +763,24 @@ def _minute_bars(code, kind, upto, cache_dir, timeout=8):
     if os.path.exists(fn):
         try: meta = _json.load(open(fn))
         except Exception: meta = None
-    now = datetime.datetime.now(); today = now.strftime('%Y%m%d')
+    now = datetime.datetime.now() + datetime.timedelta(hours=8)   # 北京时间(云端 runner 为 UTC)
+    today = now.strftime('%Y%m%d')
     need_fetch = meta is None
     if meta:
         ft = str(meta.get('t', ''))
-        if ft[:8] < upto: need_fetch = True
-        elif ft[:8] == upto and today > upto and now.hour >= 15 and ft[8:12] < '1500': need_fetch = True
+        if ft[:8] < upto:
+            need_fetch = True
+        elif ft[:8] == upto:
+            if now.hour >= 15 and ft[8:12] < '1500':
+                need_fetch = True   # 收盘后补抓完整bar
+            elif now.hour < 15:
+                try:
+                    _ct = datetime.datetime.strptime(ft, '%Y%m%d%H%M')
+                    _age = (now - _ct).total_seconds()
+                    if _age > 180 or _age < -60:
+                        need_fetch = True   # 盘中缓存超过3分钟就刷新
+                except Exception:
+                    need_fetch = True
     if need_fetch:
         for host in ('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=',
                      'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param='):
@@ -855,6 +878,19 @@ def _minute_kd_cci(code, kind, upto, cache_dir, timeout=8):
 
 def build_scan():
     df = pd.read_csv(CSV)
+    # 叠加盘中实时半根K线(仅本次渲染, 不回写历史CSV)
+    _intraday = False
+    _live_p = os.path.join(STK, 'today_live.csv')
+    if os.path.exists(_live_p):
+        try:
+            _live = pd.read_csv(_live_p)
+            _live = _live[_live['date'] > df['date'].max()]
+            if len(_live):
+                df = pd.concat([df, _live], ignore_index=True)
+                _intraday = True
+                print('已叠加盘中实时数据 %d 条 (截至 %s) —— 盘中只刷数据, 不改池' % (len(_live), _live['date'].max()), flush=True)
+        except Exception:
+            pass
     df = df.sort_values(['code', 'date']).reset_index(drop=True)
     g = df.groupby('code', sort=False)
     df['prev_close'] = g['close'].shift(1)
@@ -923,7 +959,7 @@ def build_scan():
         pool = pd.DataFrame(columns=POOL_COLS)
     _cm = cur.set_index('code')
     _removed_today, _rem_msg = set(), []
-    for _idx in pool.index[pool['状态'] == '在池']:
+    for _idx in ([] if _intraday else pool.index[pool['状态'] == '在池']):
         _c = pool.at[_idx, '代码']
         if _c not in _cm.index:
             continue
@@ -945,7 +981,7 @@ def build_scan():
             _rem_msg.append('%s(%s)' % (pool.at[_idx, '名称'], _rs))
     _act = set(pool.loc[pool['状态'] == '在池', '代码'])
     _added = []
-    for _, _r in sel.iterrows():
+    for _, _r in (sel.iloc[0:0].iterrows() if _intraday else sel.iterrows()):
         _c = _r['code']
         if _c in _act or _c in _removed_today:
             continue
@@ -1034,6 +1070,45 @@ def build_scan():
     out['主力净流入'] = [float(_mf.get(c, (np.nan, np.nan, ''))[0]) for c in out['代码']]
     out['主力净占比'] = [float(_mf.get(c, (np.nan, np.nan, ''))[1]) for c in out['代码']]
     print('当日主力资金: %d/%d 拿到' % (int(out['主力净流入'].notna().sum()), len(out)), flush=True)
+    # ===== 前端实时刷新数据包: 日线/分钟 序列(最后70根 [高,低,收]) =====
+    global SDATA
+    _dser = {}
+    _dsub = df[df['code'].isin(set(out['代码']))].sort_values(['code', 'date'])
+    for _c, _g in _dsub.groupby('code', sort=False):
+        _g = _g.tail(70)
+        _dser[_c] = [[round(float(_h), 3), round(float(_l), 3), round(float(_cl), 3)]
+                     for _h, _l, _cl in zip(_g['high'], _g['low'], _g['close'])]
+    _cdir = os.path.join(STK, 'min_cache')
+    _sd = []
+    for _, _r in out.iterrows():
+        _c = _r['代码']
+        _item = {
+            'code': _c, 'name': str(_r['名称']), 'cat': str(_r['分类']),
+            'wcat': str(_r.get('周K分类', '') if pd.notna(_r.get('周K分类', '')) else ''),
+            'chg': float(_r['今日涨幅%']), 'turn': float(_r['换手%']), 'vr': float(_r['量比']),
+            'mcap': float(_r['市值(亿)']), 'plow': float(_r['昨日最低价']),
+            'low': float(_r['今日最低价']), 'close': float(_r['收盘']),
+            'wk': [float(_r['周K']) if pd.notna(_r['周K']) else None,
+                   float(_r['周K_D']) if pd.notna(_r['周K_D']) else None,
+                   float(_r['周K_prev']) if pd.notna(_r['周K_prev']) else None,
+                   float(_r['周K_Dprev']) if pd.notna(_r['周K_Dprev']) else None],
+            'mf': [None if pd.isna(_r['主力净流入']) else float(_r['主力净流入']),
+                   None if pd.isna(_r['主力净占比']) else float(_r['主力净占比'])],
+            'd': _dser.get(_c, []),
+        }
+        for _nm, _kd in kinds:
+            try:
+                _bars = _minute_bars(_c, _kd, upto, _cdir) or []
+                _bars = _bars[-70:]
+                _item[_kd] = [[round(float(b[3]), 3), round(float(b[4]), 3), round(float(b[2]), 3)] for b in _bars]
+            except Exception:
+                _item[_kd] = []
+        _sd.append(_item)
+    SDATA = _sd
+    try:
+        json.dump(_sd, open(os.path.join(STK, 'sdata.json'), 'w'), ensure_ascii=False)
+    except Exception:
+        pass
     out.to_csv(os.path.join(STK, 'watchlist_tracker.csv'), index=False, encoding='utf-8-sig')
     print('输出 %d 行' % len(out), flush=True)
     return out
@@ -1244,6 +1319,10 @@ def to_html_scan(out):
                 tchg, chg, mf_html(r), float(r['换手%']), float(r['量比']), float(r['市值(亿)']),
                 float(r['昨日最低价']), float(r['今日最低价']), float(r['收盘'])))
 
+    _sd_json = json.dumps(SDATA, ensure_ascii=False, separators=(',', ':')).replace('</', '<\\/')
+    _slast = str(out['日期'].max()).replace('-', '') if len(out) else ''
+    _script = ("<script>window.SD=" + _sd_json + ";window.SLAST='" + _slast + "';</script>\n<script>\n"
+               + '/* ==== 大盘实时: 上证指数 / 主力净流入 / 日K·60·30·15·5分 KDJ ==== */\nvar mktTimer=null;\nfunction mktInSession(){var d=new Date(),w=d.getDay();if(w===0||w===6)return false;var m=d.getHours()*100+d.getMinutes();return (m>=925&&m<=1132)||(m>=1258&&m<=1502);}\nfunction mktScript(url){\n  return new Promise(function(res){\n    var s=document.createElement(\'script\'); s.src=url; var d=false;\n    s.onload=s.onerror=function(){ if(d)return; d=true; try{s.remove();}catch(e){} res(); };\n    document.head.appendChild(s);\n  });\n}\nfunction mktQuote(){\n  return mktScript(\'https://qt.gtimg.cn/q=sh000001&_=\'+Date.now()).then(function(){\n    var s=window[\'v_sh000001\']; if(!s) return;\n    var p=s.split(\'~\'); if(p.length<35) return;\n    var price=parseFloat(p[3]), pct=parseFloat(p[32]), amt=parseFloat(p[37])/1e4;\n    var c=pct>0.001?\'#f05a5a\':(pct<-0.001?\'#2ecc71\':\'#8b93a1\'), sg=pct>0.001?\'+\':\'\';\n    document.getElementById(\'mktIdx\').innerHTML=\'<b style="font-size:15px;color:\'+c+\';">上证 \'+price.toFixed(2)+\'</b> <b style="color:\'+c+\';">\'+sg+pct.toFixed(2)+\'%</b> <span style="color:#8b93a1;font-size:11px;">高\'+p[33]+\' 低\'+p[34]+(isFinite(amt)?\' 额\'+amt.toFixed(0)+\'亿\':\'\')+\'</span>\';\n  });\n}\nfunction mktFlow(){\n  window.mktFlowCb=function(j){\n    try{\n      var d=j.data.diff[0], v=(+d.f62)/1e8, p=+d.f184;\n      var c=v>0?\'#f05a5a\':(v<0?\'#2ecc71\':\'#8b93a1\');\n      document.getElementById(\'mktFlow\').innerHTML=\'主力净流入 <b style="color:\'+c+\';">\'+(v>0?\'+\':\'\')+v.toFixed(1)+\'亿</b> <span style="font-size:11px;color:#8b93a1;">(\'+(p>0?\'+\':\'\')+p.toFixed(2)+\'%)</span>\';\n    }catch(e){}\n  };\n  return mktScript(\'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001&fields=f2,f3,f62,f184&cb=mktFlowCb&_=\'+Date.now());\n}\nfunction mktKdjCalc(rows){\n  var K=50,D=50,arr=[];\n  for(var i=0;i<rows.length;i++){\n    var s=Math.max(0,i-8), hn=-1e9, ln=1e9, j;\n    for(j=s;j<=i;j++){ var h=+rows[j].high, l=+rows[j].low; if(h>hn)hn=h; if(l<ln)ln=l; }\n    var rsv = hn===ln ? 50 : (+rows[i].close-ln)/(hn-ln)*100;\n    K=K*2/3+rsv/3; D=D*2/3+K/3;\n    arr.push({k:K,d:D});\n  }\n  return arr;\n}\nfunction mktKdjTxt(a){\n  if(!a||a.length<2) return \'--\';\n  var x=a[a.length-1], y=a[a.length-2];\n  var tag=x.k<=20?\' 低位\':(x.k>=80?\' 高位\':\'\');\n  var dir=x.k>y.k+0.05?\'↑\':(x.k<y.k-0.05?\'↓\':\'→\');\n  var cr=(y.k<=y.d&&x.k>x.d)?\' 金叉\':((y.k>=y.d&&x.k<x.d)?\' 死叉\':\'\');\n  var c=x.k>x.d?\'#f05a5a\':\'#2ecc71\';\n  return \'<span style="color:#8b93a1;">K</span> <b style="color:\'+c+\';">\'+x.k.toFixed(1)+\'</b> <span style="color:#8b93a1;">D</span> \'+x.d.toFixed(1)+\' \'+dir+tag+cr;\n}\nfunction mktKdjOne(sc){\n  var nm=\'__mk\'+sc;\n  var url=\'https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20\'+nm+\'=/CN_MarketDataService.getKLineData?symbol=sh000001&scale=\'+sc+\'&ma=no&datalen=120&_=\'+Date.now();\n  return mktScript(url).then(function(){\n    var rows=window[nm];\n    if(!rows||!rows.length) return;\n    var a=mktKdjCalc(rows), el=document.getElementById(\'mkK\'+sc);\n    if(el) el.innerHTML=(sc==240?\'日K \':sc+\'分 \')+mktKdjTxt(a);\n    if(sc===5) mktSpark(rows);\n  });\n}\nfunction mktSpark(rows){\n  try{\n    var day=rows[rows.length-1].day.slice(0,10), pts=[], i;\n    for(i=0;i<rows.length;i++) if(rows[i].day.slice(0,10)===day) pts.push(+rows[i].close);\n    if(pts.length<2) return;\n    var mn=Math.min.apply(null,pts), mx=Math.max.apply(null,pts), rng=(mx-mn)||1, xy=[];\n    for(i=0;i<pts.length;i++){ var x=i/(pts.length-1)*160, y=28-(pts[i]-mn)/rng*24; xy.push(x.toFixed(1)+\',\'+y.toFixed(1)); }\n    var col=pts[pts.length-1]>=pts[0]?\'#f05a5a\':\'#2ecc71\';\n    document.getElementById(\'mktSpark\').innerHTML=\'<polyline fill="none" stroke="\'+col+\'" stroke-width="1.5" points="\'+xy.join(\' \')+\'"/>\';\n  }catch(e){}\n}\nfunction mktRefresh(){\n  try{ mktQuote(); mktFlow(); [240,60,30,15,5].forEach(function(sc){ mktKdjOne(sc); }); }catch(e){}\n  var d=new Date(), pad=function(n){ return (\'0\'+n).slice(-2); };\n  var st=document.getElementById(\'mktStamp\'); if(st) st.textContent=\'更新 \'+pad(d.getHours())+\':\'+pad(d.getMinutes())+\':\'+pad(d.getSeconds());\n  clearTimeout(mktTimer);\n  mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);\n}\nsetTimeout(mktRefresh, 300);\n\n/* ==== 个股盘中实时: 腾讯快照(15s) + 新浪分钟K(60s) + 东财主力资金(60s) → 重算 K/D/CCI → 重渲染 ==== */\nvar RED=\'#f05a5a\', GRN=\'#2ecc71\', GOLD=\'#f1c40f\', GRY=\'#8b93a1\', DIM=\'#cfd6e0\';\nvar TRED=\'#c0392b\', TGRN=\'#1e8449\', TGOLD=\'#b8860b\';\nvar SD = (window.SD||[]).slice();\nvar SLAST = window.SLAST||\'\';\nvar SDBASE = {};\nSD.forEach(function(s){\n  SDBASE[s.code] = {d:(s.d||[]).slice(), m60:(s.m60||[]).slice(), m30:(s.m30||[]).slice(),\n                    m15:(s.m15||[]).slice(), m5:(s.m5||[]).slice(), plow:s.plow};\n});\nfunction kdjCalc(bars){\n  var K=null,D=null,out=[];\n  for(var i=0;i<bars.length;i++){\n    var s=Math.max(0,i-8), hn=-1e18, ln=1e18;\n    for(var j=s;j<=i;j++){ if(bars[j][0]>hn)hn=bars[j][0]; if(bars[j][1]<ln)ln=bars[j][1]; }\n    var rsv = hn===ln ? 50 : (bars[i][2]-ln)/(hn-ln)*100;\n    if(K===null){ K=rsv; D=rsv; } else { K=K*2/3+rsv/3; D=D*2/3+K/3; }\n    out.push([K,D]);\n  }\n  return out;\n}\nfunction cciCalc(bars){\n  var tp=[],i,k;\n  for(i=0;i<bars.length;i++) tp.push((bars[i][0]+bars[i][1]+bars[i][2])/3);\n  var out=[], n=tp.length;\n  for(i=0;i<n;i++){\n    if(i<13){ out.push(NaN); continue; }\n    var sum=0;\n    for(k=i-13;k<=i;k++) sum+=tp[k];\n    var ma=sum/14, md=0;\n    for(k=i-13;k<=i;k++) md+=Math.abs(tp[k]-ma);\n    md/=14;\n    out.push(md===0?NaN:(tp[i]-ma)/(0.015*md));\n  }\n  return out;\n}\nfunction calcOne(bars){\n  if(!bars || bars.length<3) return {K:NaN,D:NaN,Kp:NaN,Dp:NaN,cci:NaN,ccip:NaN};\n  var kd=kdjCalc(bars), cc=cciCalc(bars), m=kd.length;\n  return {K:kd[m-1][0], D:kd[m-1][1], Kp:kd[m-2][0], Dp:kd[m-2][1], cci:cc[m-1], ccip:cc[m-2]};\n}\nfunction calcStock(s){\n  s.v = {d:calcOne(s.d), m60:calcOne(s.m60), m30:calcOne(s.m30), m15:calcOne(s.m15), m5:calcOne(s.m5)};\n}\nfunction dirOf(v,pv){\n  if(v===null||v===undefined||pv===null||pv===undefined||isNaN(v)||isNaN(pv)) return [\'\',GRY];\n  if(v>pv+0.05) return [\'↑\',RED];\n  if(v<pv-0.05) return [\'↓\',GRN];\n  return [\'→\',GRY];\n}\nfunction crossOf(K,D,Kp,Dp){\n  if(isNaN(K)||isNaN(D)||isNaN(Kp)||isNaN(Dp)) return \'\';\n  if(Kp<=Dp && K>D) return \'金叉\';\n  if(Kp>=Dp && K<D) return \'死叉\';\n  return \'\';\n}\nfunction chipHtml(label,v){\n  if(!v || isNaN(v.K)) return \'<span class="mk"><i>\'+label+\'</i> —</span>\';\n  var K=v.K, done=K<=20, a=dirOf(K,v.Kp), cr=crossOf(K,v.D,v.Kp,v.Dp);\n  var s=\'<span class="mk\'+(done?\' done\':\'\')+\'"><i>\'+label+\'</i> <b style="color:\'+(done?GOLD:DIM)+\'">\'+K.toFixed(1)+\'</b><s style="color:\'+a[1]+\'">\'+a[0]+\'</s>\';\n  if(cr) s+=\'<em style="color:\'+(cr===\'金叉\'?RED:GRN)+\'"> \'+cr+\'</em>\';\n  else if(done) s+=\'<em style="color:\'+GOLD+\'"> 到位</em>\';\n  return s+\'</span>\';\n}\nfunction hbHtml(tag,v){\n  if(!v || isNaN(v.cci)) return \'<span class="hb"><span class="hb-t">\'+tag+\'</span></span>\';\n  var cf=v.cci, a=dirOf(cf,v.ccip), c=cf>100?RED:(cf<-100?GRN:DIM);\n  return \'<span class="hb"><span class="hb-t">\'+tag+\'</span><span class="hb-c">CCI <b style="color:\'+c+\'">\'+cf.toFixed(0)+\'</b><span style="color:\'+a[1]+\'">\'+a[0]+\'</span></span></span>\';\n}\nfunction tcellHtml(v){\n  if(!v || isNaN(v.K)) return \'<td class="ktd">·</td>\';\n  var K=v.K, done=K<=20, a=dirOf(K,v.Kp), cr=crossOf(K,v.D,v.Kp,v.Dp);\n  var acL = a[0]===\'↑\'?TRED:(a[0]===\'↓\'?TGRN:\'#7f8c8d\');\n  var line=\'<div class="kv"><b style="color:\'+(done?TGOLD:\'#2c3e50\')+\'">\'+K.toFixed(1)+\'</b> <span style="color:\'+acL+\'">\'+a[0]+\'</span>\';\n  if(cr) line+=\' <em style="color:\'+(cr===\'金叉\'?TRED:TGRN)+\'">\'+cr+\'</em>\';\n  else if(done) line+=\' <em style="color:\'+TGOLD+\';font-weight:700;">到位</em>\';\n  line+=\'</div>\';\n  var sub=\'\';\n  if((done||cr===\'金叉\') && !isNaN(v.cci)){\n    var cf=v.cci, a2=dirOf(cf,v.ccip), acL2=a2[0]===\'↑\'?TRED:(a2[0]===\'↓\'?TGRN:\'#7f8c8d\');\n    var cc=cf>100?TRED:(cf<-100?TGRN:\'#34495e\');\n    sub=\'<div class="kci">CCI <b style="color:\'+cc+\'">\'+cf.toFixed(0)+\'</b><span style="color:\'+acL2+\'">\'+a2[0]+\'</span></div>\';\n  }\n  return \'<td class="ktd">\'+line+sub+\'</td>\';\n}\nfunction mfFmt(v){\n  if(v===null||v===undefined||isNaN(v)) return \'—\';\n  var sg=v>0?\'+\':\'\';\n  if(Math.abs(v)>=1e8) return sg+(v/1e8).toFixed(2)+\'亿\';\n  if(Math.abs(v)>=1e4) return sg+(v/1e4).toFixed(0)+\'万\';\n  return sg+v.toFixed(0);\n}\nfunction mfHtml(s){\n  var v=s.mf?s.mf[0]:NaN, p=s.mf?s.mf[1]:NaN;\n  if(v===null||v===undefined||isNaN(v)) return \'<span class="mf flat"><b>—</b></span>\';\n  var cls=v>0?\'pos\':(v<0?\'neg\':\'flat\');\n  var pt=(p!==null&&p!==undefined&&!isNaN(p))?\'<s>\'+(p>0?\'+\':\'\')+p.toFixed(2)+\'%</s>\':\'\';\n  return \'<span class="mf \'+cls+\'" data-code="\'+s.code+\'"><b>\'+mfFmt(v)+\'</b>\'+pt+\'</span>\';\n}\nfunction catBadge(c){\n  if(c===\'刚启动\') return \'<span class="bd" style="color:#ff8a8a;border-color:#5a2a2a;background:rgba(240,90,90,.10)">刚启动</span>\';\n  if(c===\'上涨\') return \'<span class="bd" style="color:#e8c15a;border-color:#5a4a1a;background:rgba(241,196,15,.08)">上涨</span>\';\n  if(c===\'持有\') return \'<span class="bd" style="color:#9aa4b2;border-color:#3a4150;background:rgba(255,255,255,.04)">持有</span>\';\n  return \'<span class="bd" style="color:#7fb3e8;border-color:#2a3f5a;background:rgba(127,179,232,.08)">刚到位</span>\';\n}\nfunction setTxt(id, txt){ var el=document.getElementById(id); if(el) el.textContent=txt; }\nvar curFilter=\'all\';\nfunction applyFilter(){\n  var f=curFilter;\n  document.querySelectorAll(\'#cards .card\').forEach(function(c){\n    c.style.display=(f===\'all\'||c.getAttribute(\'data-\'+f)===\'1\')?\'\':\'none\';\n  });\n  document.querySelectorAll(\'#tk tbody tr\').forEach(function(tr){\n    tr.style.display=(f===\'all\'||tr.getAttribute(\'data-\'+f)===\'1\')?\'\':\'none\';\n  });\n}\nfunction fset(f, btn){\n  curFilter=f;\n  document.querySelectorAll(\'.fbtn\').forEach(function(b){ b.classList.toggle(\'on\', b.getAttribute(\'data-f\')===f); });\n  applyFilter();\n}\nfunction renderAll(){\n  if(!SD.length) return;\n  var arr=SD.slice();\n  arr.forEach(calcStock);\n  arr.forEach(function(s){\n    var v=s.v;\n    s._f30=(!isNaN(v.m30.K)&&v.m30.K<=20)?1:0;\n    s._f60=(!isNaN(v.m60.K)&&v.m60.K<=20)?1:0;\n    s._f15=(!isNaN(v.m15.K)&&v.m15.K<=20)?1:0;\n    s._f5=(!isNaN(v.m5.K)&&v.m5.K<=20)?1:0;\n    s._fx=(crossOf(v.m30.K,v.m30.D,v.m30.Kp,v.m30.Dp)===\'金叉\')?1:0;\n    s._hot=(s._f30||s._fx)?1:0;\n    s._h1=s._f30; s._h2=(s._fx&&!s._f30)?1:0;\n    var os={\'刚启动\':0,\'上涨\':1,\'刚到位\':2}[s.cat];\n    s._os=(os===undefined)?2:os;\n  });\n  arr.sort(function(a,b){\n    return (b._h1-a._h1)||(b._h2-a._h2)||(a._os-b._os)||(a.chg-b.chg);\n  });\n  var n30=0,n60=0,n15=0,n5=0,nx30=0;\n  arr.forEach(function(s){ n30+=s._f30; n60+=s._f60; n15+=s._f15; n5+=s._f5; nx30+=s._fx; });\n  setTxt(\'b-all\',\'池内 \'+arr.length+\' 只\');\n  setTxt(\'b-d30\',\'★30分到位 \'+n30+\' 只\');\n  setTxt(\'b-d60\',\'60分到位 \'+n60+\' 只\');\n  setTxt(\'b-d15\',\'15分到位 \'+n15+\' 只\');\n  setTxt(\'b-d5\',\'5分到位 \'+n5+\' 只\');\n  setTxt(\'b-x30\',\'30分K金叉 \'+nx30+\' 只\');\n  var ch=[], tr=[];\n  arr.forEach(function(s){\n    var v=s.v, chg=s.chg;\n    var cls=chg>0?\'up\':(chg<0?\'dn\':\'flat\');\n    var chgStr=(chg>0?\'+\':\'\')+chg.toFixed(2)+\'%\';\n    var hbs=\'\';\n    if(s._f30) hbs+=hbHtml(\'★30分到位\',v.m30);\n    else if(s._fx) hbs+=hbHtml(\'★30分金叉\',v.m30);\n    if(s._f60) hbs+=hbHtml(\'★60分到位\',v.m60);\n    if(s._f15) hbs+=hbHtml(\'★15分到位\',v.m15);\n    if(s._f5) hbs+=hbHtml(\'★5分到位\',v.m5);\n    var hbsHtml=hbs?(\'<div class="hbs">\'+hbs+\'</div>\'):\'\';\n    var mid=chipHtml(\'日K\',v.d)+chipHtml(\'60分\',v.m60)+chipHtml(\'30分\',v.m30)+chipHtml(\'15分\',v.m15)+chipHtml(\'5分\',v.m5)\n           +\'<span class="mk"><i>换手</i> <b>\'+s.turn.toFixed(2)+\'%</b></span>\';\n    var vr=s.vr;\n    var vtag=vr>=1.5?\' <span class="tagf">放量</span>\':(vr<0.8?\' <span style="color:#8b93a1">缩量</span>\':\'\');\n    var wKs=(s.wk && s.wk[0]!==null && s.wk[0]!==undefined)?(\'<span>周K <b>\'+Number(s.wk[0]).toFixed(1)+\'</b></span>\'):\'\';\n    var bot=\'<span>主力 \'+mfHtml(s)+\'</span>\'\n      +\'<span>量比 <b>\'+vr.toFixed(2)+\'</b>\'+vtag+\'</span>\'\n      +\'<span>市值 <b>\'+s.mcap.toFixed(1)+\'亿</b></span>\'+wKs\n      +\'<span>昨低 <b>\'+s.plow.toFixed(2)+\'</b></span><span>今低 <b>\'+s.low.toFixed(2)+\'</b></span><span>收盘 <b>\'+s.close.toFixed(2)+\'</b></span>\';\n    ch.push(\'<div class="card\'+(s._hot?\' hot\':\'\')+\'" data-d30="\'+s._f30+\'" data-d60="\'+s._f60+\'" data-d15="\'+s._f15+\'" data-d5="\'+s._f5+\'" data-x30="\'+s._fx+\'">\'\n      +\'<div class="top"><span class="star">★</span><span class="nm">\'+s.name+\'</span><span class="cd">\'+s.code.slice(2)+\'</span> \'+catBadge(s.cat)\n      +\'<span class="chg \'+cls+\'">\'+chgStr+\'</span></div>\'+hbsHtml\n      +\'<div class="mid">\'+mid+\'</div><div class="bot">\'+bot+\'</div></div>\');\n    var catc=s.cat===\'刚启动\'?\'#c0392b\':(s.cat===\'上涨\'?\'#b8860b\':(s.cat===\'刚到位\'?\'#1a5276\':\'#7f8c8d\'));\n    var tchg=chg>0?TRED:(chg<0?TGRN:\'#7f8c8d\');\n    var wkObj=s.wk?{K:s.wk[0],D:s.wk[1],Kp:s.wk[2],Dp:s.wk[3],cci:NaN,ccip:NaN}:null;\n    tr.push(\'<tr\'+(s._hot?\' class="hotrow"\':\'\')+\' data-d30="\'+s._f30+\'" data-d60="\'+s._f60+\'" data-d15="\'+s._f15+\'" data-d5="\'+s._f5+\'" data-x30="\'+s._fx+\'">\'\n      +\'<td>\'+s.code+\'</td><td class="nm2">\'+s.name+\'</td>\'\n      +\'<td><b style="color:\'+catc+\';">\'+s.cat+\'</b> <span style="color:#7f8c8d;font-size:11px;">\'+s.wcat+\'</span></td>\'\n      +tcellHtml(wkObj)+tcellHtml(v.d)+tcellHtml(v.m60)+tcellHtml(v.m30)+tcellHtml(v.m15)+tcellHtml(v.m5)\n      +\'<td style="color:\'+tchg+\';font-weight:700;text-align:right;">\'+chg.toFixed(2)+\'</td>\'\n      +\'<td class="mftd">\'+mfHtml(s)+\'</td>\'\n      +\'<td style="text-align:right;">\'+s.turn.toFixed(2)+\'</td><td style="text-align:right;">\'+vr.toFixed(2)+\'</td>\'\n      +\'<td style="text-align:right;">\'+s.mcap.toFixed(1)+\'</td><td style="text-align:right;">\'+s.plow.toFixed(2)+\'</td>\'\n      +\'<td style="text-align:right;">\'+s.low.toFixed(2)+\'</td><td style="text-align:right;">\'+s.close.toFixed(2)+\'</td></tr>\');\n  });\n  document.getElementById(\'cards\').innerHTML=ch.join(\'\');\n  document.querySelector(\'#tk tbody\').innerHTML=tr.join(\'\');\n  applyFilter();\n}\n/* ---- 腾讯批量快照: 现价/涨幅/换手/量比/流通市值/最高最低 → 更新日线今日bar ---- */\nfunction parseQt(raw){\n  var p=raw.split(\'~\');\n  if(p.length<50) return null;\n  var price=+p[3], high=+p[33], low=+p[34];\n  if(!(price>0)) return null;\n  return {price:price, prev:+p[4], open:+p[5], high:high, low:low,\n          chg:+p[32], turn:+p[38], vr:+p[49], mcap:+p[44], date:(p[30]||\'\').slice(0,8)};\n}\nfunction qtRefresh(){\n  if(!SD.length) return Promise.resolve();\n  var q=SD.map(function(s){return s.code;}).join(\',\');\n  return mktScript(\'https://qt.gtimg.cn/q=\'+q+\'&_=\'+Date.now()).then(function(){\n    var touched=false;\n    SD.forEach(function(s){\n      var raw=window[\'v_\'+s.code]; if(!raw) return;\n      var d=parseQt(raw); if(!d) return;\n      s.close=d.price; s.chg=d.chg; s.turn=d.turn; s.vr=d.vr; s.mcap=d.mcap; s.low=d.low;\n      var base=SDBASE[s.code]; if(!base||!base.d.length) return;\n      if(d.date && d.date>SLAST){\n        var nb=[d.high, d.low, d.price];\n        if(s._liveDate===d.date && s.d.length>base.d.length) s.d[s.d.length-1]=nb;\n        else { s.d=base.d.concat([nb]); s._liveDate=d.date; }\n        s.plow=base.d[base.d.length-1][1];\n      } else if(d.date===SLAST){\n        s.d=base.d.slice(0,base.d.length-1).concat([[d.high, d.low, d.price]]);\n      }\n      touched=true;\n    });\n    if(touched) renderAll();\n  });\n}\n/* ---- 腾讯分钟K(CORS fetch, 与构建时同源): 60/30/15/5 分序列 → 重算 ---- */\nvar minBusy=false;\nfunction txMinOne(s, kind, cb){\n  var url=\'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=\'+s.code+\',\'+kind+\',,,480,&_=\'+Date.now();\n  fetch(url).then(function(r){ return r.json(); }).then(function(j){\n    try{\n      var arr=(j && j.data && j.data[s.code] && j.data[s.code][kind]) || [];\n      var today=new Date(), pad=function(n){return (\'0\'+n).slice(-2);};\n      var todayStr=\'\'+today.getFullYear()+pad(today.getMonth()+1)+pad(today.getDate());\n      var bars=[];\n      for(var i=0;i<arr.length;i++){\n        var b=arr[i];\n        if(!b || b.length<5) continue;\n        if(String(b[0]).slice(0,8) > todayStr) continue;\n        bars.push([+b[3], +b[4], +b[2]]);\n      }\n      if(bars.length) s[kind]=bars;\n    }catch(e){}\n    cb&&cb();\n  }).catch(function(){ cb&&cb(); });\n}\nfunction minRefreshAll(){\n  if(!SD.length||minBusy) return;\n  minBusy=true;\n  var jobs=[];\n  SD.forEach(function(s){ [\'m60\',\'m30\',\'m15\',\'m5\'].forEach(function(k){ jobs.push([s,k]); }); });\n  var idx=0, active=0, doneN=0, total=jobs.length;\n  function pump(){\n    while(active<4 && idx<total){\n      var j=jobs[idx++]; active++;\n      txMinOne(j[0], j[1], function(){\n        active--; doneN++;\n        if(doneN>=total){ minBusy=false; renderAll(); } else pump();\n      });\n    }\n  }\n  pump();\n}\n/* ---- 东财主力资金(JSONP): 当日净流入/占比 ---- */\nvar mfSeq=0;\nfunction mfOne(s, cb){\n  var secid=(s.code.indexOf(\'sh\')===0?\'1.\':\'0.\')+s.code.slice(2);\n  var nm=\'mfCb\'+(++mfSeq);\n  var url=\'https://push2.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=1&klt=101&secid=\'+secid\n    +\'&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57&ut=fa5fd1943c7b386f172d6893dbfba10b&cb=\'+nm+\'&_=\'+Date.now();\n  mktScript(url).then(function(){\n    var j=window[nm];\n    try{ delete window[nm]; }catch(e){ window[nm]=undefined; }\n    try{\n      var ks=(((j||{}).data||{}).klines)||[];\n      if(ks.length){ var p=ks[ks.length-1].split(\',\'); var amt=parseFloat(p[1]), pct=parseFloat(p[6]); if(isFinite(amt)) s.mf=[amt,pct]; }\n    }catch(e){}\n    cb&&cb();\n  });\n}\nvar mfBusy=false;\nfunction mfRefreshAll(){\n  if(!SD.length||mfBusy) return;\n  mfBusy=true;\n  var idx=0, active=0, doneN=0, total=SD.length;\n  function pump(){\n    while(active<4 && idx<total){\n      var s=SD[idx++]; active++;\n      mfOne(s, function(){\n        active--; doneN++;\n        if(doneN>=total){ mfBusy=false; renderAll(); } else pump();\n      });\n    }\n  }\n  pump();\n}\nfunction liveRefresh(){\n  try{ qtRefresh(); mfRefreshAll(); }catch(e){}\n}\nsetTimeout(function(){\n  try{ renderAll(); }catch(e){}\n  try{ if(mktInSession()) liveRefresh(); else qtRefresh(); }catch(e){}\n  setInterval(function(){ if(mktInSession()) liveRefresh(); }, 15000);\n  setInterval(function(){ if(mktInSession()) minRefreshAll(); }, 60000);\n}, 400);\n' + "\n</script>")
     html = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"><title>日K刚启动·刚到位选股看板</title>
 <style>
 *{box-sizing:border-box;}
@@ -1354,159 +1433,19 @@ h1 small{color:#8b93a1;font-weight:400;font-size:12px;}
 </div>
 <p class="cond">池规则：入池=①日K刚到位/刚启动 且 周K刚到位/刚启动；②周K、日K上涨阶段（K&gt;D）且 日K≤65；且 换手率 3%~10% 且 流通市值 40~200亿　｜　剔除=日K&gt;65 或 日K已朝下走 → 换新票　｜　在池 __N__ 只（刚启动 __NS__ / 刚到位 __NA__ / 上涨 __NU__）　今新增 __ADD__（__ADDTXT__） / 今剔除 __REM__（__REMTXT__）</p>
 <div class="fbar" id="fbar">
-<button class="fbtn on" data-f="all" onclick="fset('all',this)">池内 __N__ 只</button>
-<button class="fbtn" data-f="d30" onclick="fset('d30',this)">★30分到位 __N30__ 只</button>
-<button class="fbtn" data-f="d60" onclick="fset('d60',this)">60分到位 __N60__ 只</button>
-<button class="fbtn" data-f="d15" onclick="fset('d15',this)">15分到位 __N15__ 只</button>
-<button class="fbtn" data-f="d5" onclick="fset('d5',this)">5分到位 __N5__ 只</button>
-<button class="fbtn" data-f="x30" onclick="fset('x30',this)">30分K金叉 __NX30__ 只</button>
+<button class="fbtn on" id="b-all" data-f="all" onclick="fset('all',this)">池内 __N__ 只</button>
+<button class="fbtn" id="b-d30" data-f="d30" onclick="fset('d30',this)">★30分到位 __N30__ 只</button>
+<button class="fbtn" id="b-d60" data-f="d60" onclick="fset('d60',this)">60分到位 __N60__ 只</button>
+<button class="fbtn" id="b-d15" data-f="d15" onclick="fset('d15',this)">15分到位 __N15__ 只</button>
+<button class="fbtn" id="b-d5" data-f="d5" onclick="fset('d5',this)">5分到位 __N5__ 只</button>
+<button class="fbtn" id="b-x30" data-f="x30" onclick="fset('x30',this)">30分K金叉 __NX30__ 只</button>
 </div>
 <div id="cards">__CARDS__</div>
 <div id="tblwrap"><table id="tk">
 <thead><tr><th>代码</th><th>名称</th><th>分类</th><th style="text-align:center;">周K</th><th style="text-align:center;">日K</th><th style="text-align:center;">60分K</th><th style="text-align:center;">30分K</th><th style="text-align:center;">15分K</th><th style="text-align:center;">5分K</th><th style="text-align:right;">今日涨幅%</th><th style="text-align:right;">主力净流入</th><th style="text-align:right;">换手%</th><th style="text-align:right;">量比</th><th style="text-align:right;">市值(亿)</th><th style="text-align:right;">昨日最低价</th><th style="text-align:right;">今日最低价</th><th style="text-align:right;">收盘</th></tr></thead>
 <tbody>__TROWS__</tbody></table></div>
 </div>
-<script>
-/* ==== 大盘实时: 上证指数 / 主力净流入 / 日K·60·30·15·5分 KDJ ==== */
-var mktTimer=null;
-function mktInSession(){var d=new Date(),w=d.getDay();if(w===0||w===6)return false;var m=d.getHours()*100+d.getMinutes();return (m>=925&&m<=1132)||(m>=1258&&m<=1502);}
-function mktScript(url){
-  return new Promise(function(res){
-    var s=document.createElement('script'); s.src=url; var d=false;
-    s.onload=s.onerror=function(){ if(d)return; d=true; try{s.remove();}catch(e){} res(); };
-    document.head.appendChild(s);
-  });
-}
-function mktQuote(){
-  return mktScript('https://qt.gtimg.cn/q=sh000001&_='+Date.now()).then(function(){
-    var s=window['v_sh000001']; if(!s) return;
-    var p=s.split('~'); if(p.length<35) return;
-    var price=parseFloat(p[3]), pct=parseFloat(p[32]), amt=parseFloat(p[37])/1e4;
-    var c=pct>0.001?'#f05a5a':(pct<-0.001?'#2ecc71':'#8b93a1'), sg=pct>0.001?'+':'';
-    document.getElementById('mktIdx').innerHTML='<b style="font-size:15px;color:'+c+';">上证 '+price.toFixed(2)+'</b> <b style="color:'+c+';">'+sg+pct.toFixed(2)+'%</b> <span style="color:#8b93a1;font-size:11px;">高'+p[33]+' 低'+p[34]+(isFinite(amt)?' 额'+amt.toFixed(0)+'亿':'')+'</span>';
-  });
-}
-function mktFlow(){
-  window.mktFlowCb=function(j){
-    try{
-      var d=j.data.diff[0], v=(+d.f62)/1e8, p=+d.f184;
-      var c=v>0?'#f05a5a':(v<0?'#2ecc71':'#8b93a1');
-      document.getElementById('mktFlow').innerHTML='主力净流入 <b style="color:'+c+';">'+(v>0?'+':'')+v.toFixed(1)+'亿</b> <span style="font-size:11px;color:#8b93a1;">('+(p>0?'+':'')+p.toFixed(2)+'%)</span>';
-    }catch(e){}
-  };
-  return mktScript('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001&fields=f2,f3,f62,f184&cb=mktFlowCb&_='+Date.now());
-}
-function mktKdjCalc(rows){
-  var K=50,D=50,arr=[];
-  for(var i=0;i<rows.length;i++){
-    var s=Math.max(0,i-8), hn=-1e9, ln=1e9, j;
-    for(j=s;j<=i;j++){ var h=+rows[j].high, l=+rows[j].low; if(h>hn)hn=h; if(l<ln)ln=l; }
-    var rsv = hn===ln ? 50 : (+rows[i].close-ln)/(hn-ln)*100;
-    K=K*2/3+rsv/3; D=D*2/3+K/3;
-    arr.push({k:K,d:D});
-  }
-  return arr;
-}
-function mktKdjTxt(a){
-  if(!a||a.length<2) return '--';
-  var x=a[a.length-1], y=a[a.length-2];
-  var tag=x.k<=20?' 低位':(x.k>=80?' 高位':'');
-  var dir=x.k>y.k+0.05?'↑':(x.k<y.k-0.05?'↓':'→');
-  var cr=(y.k<=y.d&&x.k>x.d)?' 金叉':((y.k>=y.d&&x.k<x.d)?' 死叉':'');
-  var c=x.k>x.d?'#f05a5a':'#2ecc71';
-  return '<span style="color:#8b93a1;">K</span> <b style="color:'+c+';">'+x.k.toFixed(1)+'</b> <span style="color:#8b93a1;">D</span> '+x.d.toFixed(1)+' '+dir+tag+cr;
-}
-function mktKdjOne(sc){
-  var nm='__mk'+sc;
-  var url='https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20'+nm+'=/CN_MarketDataService.getKLineData?symbol=sh000001&scale='+sc+'&ma=no&datalen=120&_='+Date.now();
-  return mktScript(url).then(function(){
-    var rows=window[nm];
-    if(!rows||!rows.length) return;
-    var a=mktKdjCalc(rows), el=document.getElementById('mkK'+sc);
-    if(el) el.innerHTML=(sc==240?'日K ':sc+'分 ')+mktKdjTxt(a);
-    if(sc===5) mktSpark(rows);
-  });
-}
-function mktSpark(rows){
-  try{
-    var day=rows[rows.length-1].day.slice(0,10), pts=[], i;
-    for(i=0;i<rows.length;i++) if(rows[i].day.slice(0,10)===day) pts.push(+rows[i].close);
-    if(pts.length<2) return;
-    var mn=Math.min.apply(null,pts), mx=Math.max.apply(null,pts), rng=(mx-mn)||1, xy=[];
-    for(i=0;i<pts.length;i++){ var x=i/(pts.length-1)*160, y=28-(pts[i]-mn)/rng*24; xy.push(x.toFixed(1)+','+y.toFixed(1)); }
-    var col=pts[pts.length-1]>=pts[0]?'#f05a5a':'#2ecc71';
-    document.getElementById('mktSpark').innerHTML='<polyline fill="none" stroke="'+col+'" stroke-width="1.5" points="'+xy.join(' ')+'"/>';
-  }catch(e){}
-}
-function mktRefresh(){
-  try{ mktQuote(); mktFlow(); [240,60,30,15,5].forEach(function(sc){ mktKdjOne(sc); }); }catch(e){}
-  var d=new Date(), pad=function(n){ return ('0'+n).slice(-2); };
-  var st=document.getElementById('mktStamp'); if(st) st.textContent='更新 '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
-  clearTimeout(mktTimer);
-  mktTimer=setTimeout(mktRefresh, mktInSession()?20000:120000);
-}
-setTimeout(mktRefresh, 300);
-
-/* 当日主力资金实时刷新(东财 fflow daykline JSONP): 盘中每分钟刷一次 */
-var mfCodes=[], mfSeq=0;
-function mfCollect(){
-  var m={}; document.querySelectorAll('.mf[data-code]').forEach(function(el){ m[el.getAttribute('data-code')]=1; });
-  mfCodes=Object.keys(m);
-}
-function mfFmt(v){
-  if(!isFinite(v)) return '—';
-  var sg = v>0?'+':'';
-  if(Math.abs(v)>=1e8) return sg+(v/1e8).toFixed(2)+'亿';
-  if(Math.abs(v)>=1e4) return sg+(v/1e4).toFixed(0)+'万';
-  return sg+v.toFixed(0);
-}
-function mfApply(code, amt, pct){
-  document.querySelectorAll('.mf[data-code="'+code+'"]').forEach(function(el){
-    el.className = 'mf ' + (amt>0?'pos':(amt<0?'neg':'flat'));
-    var b = el.querySelector('b'), s = el.querySelector('s');
-    if(b) b.textContent = mfFmt(amt);
-    if(s && isFinite(pct)) s.textContent = (pct>0?'+':'')+pct.toFixed(2)+'%';
-  });
-}
-function mfOne(code, cb){
-  var secid = (code.indexOf('sh')===0?'1.':'0.') + code.slice(2);
-  var nm = 'mfCb' + (mfSeq++), s = document.createElement('script'), done = false;
-  var t = setTimeout(function(){ fin(); cb&&cb(); }, 8000);
-  function fin(){ if(done) return; done=true; clearTimeout(t); try{ delete window[nm]; }catch(e){ window[nm]=undefined; } try{ s.remove(); }catch(e){} }
-  window[nm] = function(j){
-    try{
-      var ks = (((j||{}).data||{}).klines)||[];
-      if(ks.length){ var p = ks[ks.length-1].split(','); var amt = parseFloat(p[1]), pct = parseFloat(p[6]);
-        if(isFinite(amt)) mfApply(code, amt, pct); }
-    }catch(e){}
-    fin(); cb&&cb();
-  };
-  s.onerror = function(){ fin(); cb&&cb(); };
-  s.src = 'https://push2.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=1&klt=101&secid='+secid
-        + '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57&ut=fa5fd1943c7b386f172d6893dbfba10b&cb='+nm+'&_='+Date.now();
-  document.head.appendChild(s);
-}
-function mfRefresh(){
-  if(!mfCodes.length) mfCollect();
-  var i = 0;
-  function next(){ if(i>=mfCodes.length) return; var c = mfCodes[i++]; mfOne(c, function(){ setTimeout(next, 120); }); }
-  next();
-}
-setTimeout(function(){ mfCollect(); mfRefresh(); }, 1000);
-setInterval(function(){ if(mktInSession()) mfRefresh(); }, 60000);
-
-/* 到位/金叉筛选Tab: 点击只看对应卡片 */
-function fset(f, btn){
-  document.querySelectorAll('.fbtn').forEach(function(b){ b.classList.remove('on'); });
-  if(btn) btn.classList.add('on');
-  document.querySelectorAll('#cards .card').forEach(function(c){
-    c.style.display = (f === 'all' || c.getAttribute('data-' + f) === '1') ? '' : 'none';
-  });
-  document.querySelectorAll('#tk tbody tr').forEach(function(tr){
-    tr.style.display = (f === 'all' || tr.getAttribute('data-' + f) === '1') ? '' : 'none';
-  });
-}
-</script>
+__SCRIPT__
 </body></html>""" \
         .replace('__LAST__', last).replace('__WK__', wk) \
         .replace('__N__', str(n)).replace('__NS__', str(nst)).replace('__NA__', str(narr)) \
@@ -1514,6 +1453,7 @@ function fset(f, btn){
         .replace('__N30__', str(n30)).replace('__N60__', str(n60)).replace('__N15__', str(n15)) \
         .replace('__N5__', str(n5)).replace('__NX30__', str(nx30)) \
         .replace('__CARDS__', ''.join(cards)).replace('__TROWS__', ''.join(trows)) \
+        .replace('__SCRIPT__', _script) \
         .replace('__ADD__', str(POOL_STAT.get('added', 0))).replace('__REM__', str(POOL_STAT.get('removed', 0))) \
         .replace('__ADDTXT__', POOL_STAT.get('added_txt', '') or '—').replace('__REMTXT__', POOL_STAT.get('rem_txt', '') or '—')
     open(os.path.join(STK, 'watchlist_tracker.html'), 'w', encoding='utf-8').write(html)
